@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MediaMobile" parent="android:Theme.Material.Light.DarkActionBar">
+        <item name="android:colorPrimary">#0f1c33</item>
+        <item name="android:colorPrimaryDark">#0f1c33</item>
+        <item name="android:colorAccent">#2457e6</item>
+        <item name="android:statusBarColor">#0f1c33</item>
+        <item name="android:navigationBarColor">#ffffff</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

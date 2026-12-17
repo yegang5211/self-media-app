@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies and build web
+        run: |
+          npm ci
+          npm run check
+
+      - name: Verify tag matches version.json
+        run: |
+          VERSION=$(node -p "require('./version.json').version")
+          if [ "v$VERSION" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match version.json v$VERSION"
+            exit 1
+          fi
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform and build tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Restore signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Missing KEYSTORE_BASE64 secret"
+            exit 1
+          fi
+          mkdir -p android/signing
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/signing/release.jks
+          umask 077
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$GITHUB_WORKSPACE/android/signing/release.jks" \
+            "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/signing/keystore.properties
+
+      - name: Build signed APK
+        env:
+          ACCESS_TOKEN: ${{ secrets.ACCESS_TOKEN }}
+          SKIP_WEB_BUILD: '1'
+        run: bash scripts/build-apk.sh
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*.apk
+          name: "运营手机版 ${{ github.ref_name }}"
+          body: |
+            自动构建发布 ${{ github.ref_name }}。
+
+            - 安卓安装包见本页附件
+            - 手机版 App 与网页端会自动检查并提示更新
+            - 签名：Android v2/v3
+
+      - name: Deploy web to cloud
+        env:
+          CLOUD_SSH_KEY: ${{ secrets.CLOUD_SSH_KEY }}
+          CLOUD_HOST: ${{ secrets.CLOUD_HOST }}
+          CLOUD_PORT: ${{ secrets.CLOUD_PORT }}
+          CLOUD_USER: ${{ secrets.CLOUD_USER }}
+          CLOUD_PATH: ${{ secrets.CLOUD_PATH }}
+        run: |
+          if [ -z "$CLOUD_SSH_KEY" ] || [ -z "$CLOUD_HOST" ] || [ -z "$CLOUD_PATH" ]; then
+            echo "Cloud deploy secrets not configured; skip deploy"
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          printf '%s' "$CLOUD_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          tar -czf /tmp/self-media-web.tgz dist server/index.mjs
+          scp -i ~/.ssh/deploy_key -P "${CLOUD_PORT:-2222}" \
+            -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes \
+            /tmp/self-media-web.tgz "${CLOUD_USER:-root}@${CLOUD_HOST}:/tmp/self-media-web.tgz"
+          ssh -i ~/.ssh/deploy_key -p "${CLOUD_PORT:-2222}" \
+            -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes \
+            "${CLOUD_USER:-root}@${CLOUD_HOST}" \
+            "rm -rf '$CLOUD_PATH/dist' && tar -xzf /tmp/self-media-web.tgz -C '$CLOUD_PATH' && rm -f /tmp/self-media-web.tgz && systemctl restart self-media-mobile && systemctl is-active self-media-mobile"
