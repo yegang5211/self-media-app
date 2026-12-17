@@ -385,6 +385,119 @@ export interface AdminPayload {
   error?: string
 }
 
+export interface AccountLaneItem {
+  title: string
+  text: string
+  ref?: string
+  platform?: string
+}
+
+export interface AccountLaneGroup {
+  platform: string
+  items: AccountLaneItem[]
+}
+
+export interface AccountLaneLayer {
+  id?: string
+  name?: string
+  scope?: string
+  summary?: string
+  items?: AccountLaneItem[]
+  count?: number
+  missing?: boolean
+  groups?: AccountLaneGroup[]
+}
+
+export interface AccountLaneAccount {
+  platform: string
+  name: string
+  account: string
+  status: string
+  lane_tag: string
+  bio: string
+  positioning: string
+  columns: string
+  focus: string
+  rhythm: string
+  status_note: string
+  ref: string
+  publish_time?: string[]
+  prep_time?: string
+  box_time?: string[]
+  quota_key?: string
+  quota_status?: string
+}
+
+export interface AccountLanePayload {
+  ok: boolean
+  error?: string
+  title: string
+  subtitle?: string
+  source?: string
+  read_at?: string
+  updated_at?: string | null
+  meta?: {
+    mindset_version?: string
+    constitution_version?: string
+    effective?: string
+    constitution_effective?: string
+    owner?: string
+    note?: string
+  }
+  layers?: {
+    base?: AccountLaneLayer
+    platform?: AccountLaneLayer
+    accounts?: AccountLaneLayer
+  }
+  accounts?: AccountLaneAccount[]
+  counts?: { base?: number; platform?: number; accounts?: number }
+  quota_times?: { ok?: boolean; source?: string; read_at?: string; effective_from?: string | null; updated_at?: string | null }
+}
+
+export interface AccountQuotaRow {
+  key: string
+  platform: string
+  account: string
+  name: string
+  quota: number
+  unit: string
+  unit_label?: string
+  status: string
+  note?: string
+  prep_time?: string
+  box_time?: string[]
+  publish_time?: string[]
+  today_count?: number | null
+  today_text?: string
+}
+
+export interface AccountQuotaPayload {
+  ok: boolean
+  error?: string
+  title?: string
+  subtitle?: string
+  source?: string
+  read_at?: string
+  updated_at?: string | null
+  updated_by?: string | null
+  effective_from?: string | null
+  default_quota?: number | null
+  default_quota_note?: string
+  rows?: AccountQuotaRow[]
+  today?: { date?: string; ok?: boolean; mode?: string | null; source?: string | null; error?: string | null }
+  foot_note?: string
+}
+
+export interface AccountQuotaSaveResult {
+  ok: boolean
+  error?: string
+  changed_count?: number
+  message?: string
+  backup?: string
+  audit_log?: string
+  quota?: AccountQuotaPayload
+}
+
 export interface HealthPayload {
   ok?: boolean
   at?: string

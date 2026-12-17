@@ -138,7 +138,10 @@ function parseAccounts() {
     if (!/^\|\s*\d+\s*\|/.test(line)) continue
     const cells = line.split('|').map(x => x.trim()).filter((x, i, a) => i > 0 && i < a.length - 1)
     if (cells.length < 6) continue
-    rows.push({ n: cells[0], platform: cells[1], name: cells[2], use: cells[3], login: cells[4], verify: cells[6] || cells[5] })
+    // 表一（已启用，9 列）：…最后验证｜手机号；表二（待接入，7 列）：…状态｜手机号
+    const phone = cells.length >= 7 ? (cells[cells.length - 1] || '') : ''
+    const verify = cells.length >= 9 ? (cells[7] || cells[6] || '') : (cells[5] || cells[6] || '')
+    rows.push({ n: cells[0], platform: cells[1], name: cells[2], use: cells[3], login: cells[4], verify, phone })
   }
   return { ok: true, rows, source: t.source }
 }
@@ -337,15 +340,15 @@ function buildAccounts(date) {
     if (key && login[key]) ls = login[key].loggedIn ? `在线（${login[key].ts || ''}）` : '掉线'
     const acc = laneOk ? matchLaneAccount(r, lane.accounts) : null
     const bio = acc && acc.bio && acc.bio !== '—' ? acc.bio : '待接'
-    return [r.platform, r.name, bio, r.use.slice(0, 18), r.login, r.verify || '—', ls]
+    return [r.platform, r.name, bio, r.use.slice(0, 18), r.login, r.verify || '—', r.phone || '—', ls]
   })
   return {
     title: '账号管理',
     subtitle: `${a.rows.length} 个号｜登录态取 status.json｜赛道文件读于 ${lane.read_at}`,
     kpis: [{ label: '账号', value: String(a.rows.length) }],
-    cols: ['平台', '账号', '赛道／简介', '用途', '登录方式', '最后验证', '登录态'],
+    cols: ['平台', '账号', '赛道／简介', '用途', '登录方式', '最后验证', '手机号', '登录态'],
     rows,
-    note: `源：accounts.md ＋ 运营指挥部/平台登录/status.json ＋ 运营指挥部/账号赛道.json（读于 ${lane.read_at}）。赛道／简介按「平台＋account」匹配，匹配不到写「待接」。`,
+    note: `源：accounts.md ＋ 运营指挥部/平台登录/status.json ＋ 运营指挥部/账号赛道.json（读于 ${lane.read_at}）。赛道／简介按「平台＋account」匹配，匹配不到写「待接」。手机号取 accounts.md 末列（老板 12-17 15:15 指定）。`,
     lane,
   }
 }

@@ -133,9 +133,8 @@ jobs:
           rm -rf "$STAGE"
 
           PLATFORM_STAGE=$(mktemp -d)
-          mkdir -p "$PLATFORM_STAGE/server"
           cp -R platform/dist "$PLATFORM_STAGE/dist"
-          cp platform/server/index.mjs platform/server/update.mjs "$PLATFORM_STAGE/server/"
+          cp -R platform/server "$PLATFORM_STAGE/server"
           cp platform/version.json "$PLATFORM_STAGE/version.json"
           tar -czf /tmp/self-media-platform.tgz -C "$PLATFORM_STAGE" dist server version.json
           rm -rf "$PLATFORM_STAGE"
