@@ -1,6 +1,6 @@
 # 自媒体运营 · 手机版（Web/PWA + Android）
 
-自媒体运营平台的移动端数据台。Vue 3 + Vite + TypeScript 前端，附带一个 Android WebView 外壳（`android/`）；只读复用现有只读数据接口，不直接连接任何平台。
+自媒体运营平台客户端，包含两部分：移动端数据台（Vue 3 + Vite + TypeScript，`src/`）与 Android WebView 外壳（`android/`），以及 3081 桌面 Web 平台的前端/后端源码（`platform/`）。只读复用现有只读数据接口，不直接连接任何平台。
 
 ## 功能
 
@@ -11,7 +11,8 @@
 - **版本号显示**：首页顶部「自媒体运营」旁显示当前版本（小字）
 - **自动更新**：定期检查 GitHub Release 最新版本，发现新版本弹窗通知；只有用户点击确认后才更新
   - Android APK：确认后自动下载 APK 并打开系统安装界面
-  - Web/PWA：提示刷新页面加载新版本；同时提供安卓安装包下载
+  - 手机版 Web/PWA：提示刷新页面加载新版本；同时提供安卓安装包下载
+  - 3081 桌面 Web 平台：顶部显示版本号，发现新版本后弹窗确认，确认后刷新页面加载新版；同样提供安卓安装包下载
 
 ## 版本与发布
 
@@ -24,7 +25,8 @@
 }
 ```
 
-- `version` 同时注入前端 `__APP_VERSION__` 与 Android `versionName`
+- `version` 同时注入手机版前端、3081 平台前端 `__APP_VERSION__` 与 Android `versionName`
+- `platform/version.json` 保持同版本（发布脚本自动同步）
 - `versionCode` 用于 Android 覆盖安装版本号
 
 发布新版本：
@@ -33,13 +35,14 @@
 bash scripts/release.sh 1.2.1
 ```
 
-脚本会更新 `version.json` / `package.json`、提交、打 tag（`v1.2.1`）并推送。随后 GitHub Actions（`.github/workflows/release.yml`）自动：
+脚本会更新 `version.json` / `platform/version.json` / `package.json`、提交、打 tag（`v1.2.1`）并推送。随后 GitHub Actions（`.github/workflows/release.yml`）自动：
 
-1. 检查 tag 与 `version.json` 一致
-2. 构建前端并运行类型检查
-3. 恢复安卓签名密钥，构建并签名 APK
-4. 创建 GitHub Release 并上传 APK 资产
-5. 部署云端网页版并重启服务（如果配置了云端部署 secrets）
+1. 检查 tag 与 `version.json`、`platform/version.json` 一致
+2. 构建手机版前端并运行类型检查
+3. 构建 3081 平台前端（`platform/dist`）
+4. 恢复安卓签名密钥，构建并签名 APK
+5. 创建 GitHub Release 并上传 APK 资产
+6. 同时部署手机版和 3081 平台到腾讯云，并重启 `self-media-mobile`、`smp-dashboard` 服务
 
 客户端通过同源接口 `/api/update` 读取 GitHub Releases 最新版本（服务端缓存 5 分钟），`/api/update/apk` 代理下载 APK 资产，避免手机直连 GitHub。
 
@@ -50,7 +53,8 @@ GitHub Actions 仓库 secrets：
 | `ACCESS_TOKEN` | 手机版/APK 访问数据服务口令 |
 | `KEYSTORE_BASE64` | 安卓签名 keystore 的 base64 |
 | `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD` | 签名密钥口令 |
-| `CLOUD_SSH_KEY` / `CLOUD_HOST` / `CLOUD_PORT` / `CLOUD_USER` / `CLOUD_PATH` | 云端网页部署（可选） |
+| `CLOUD_SSH_KEY` / `CLOUD_HOST` / `CLOUD_PORT` / `CLOUD_USER` / `CLOUD_PATH` | 云端手机版网页部署（可选） |
+| `CLOUD_PLATFORM_PATH` | 云端 3081 平台目录，默认 `/srv/media/技术部门/self-media-platform` |
 
 ## 本地开发
 
@@ -89,6 +93,7 @@ self-media-app/
 ├─ src/                     前端页面、组件、更新检查
 ├─ public/                  PWA manifest、service worker、图标
 ├─ server/index.mjs         静态站 + /api 代理 + /api/update + /api/update/apk
+├─ platform/                3081 桌面平台前端 + 后端（含 /api/update 和更新弹窗）
 ├─ android/                 Android WebView 壳（内置更新下载与安装）
 ├─ scripts/
 │  ├─ build-apk.sh          构建并签名 APK

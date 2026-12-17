@@ -26,11 +26,22 @@ jobs:
           npm ci
           npm run check
 
+      - name: Build 3081 platform web
+        run: |
+          cd platform
+          npm ci
+          npm run build
+
       - name: Verify tag matches version.json
         run: |
           VERSION=$(node -p "require('./version.json').version")
+          PLATFORM_VERSION=$(node -p "require('./platform/version.json').version")
           if [ "v$VERSION" != "${GITHUB_REF_NAME}" ]; then
             echo "Tag ${GITHUB_REF_NAME} does not match version.json v$VERSION"
+            exit 1
+          fi
+          if [ "$PLATFORM_VERSION" != "$VERSION" ]; then
+            echo "platform/version.json v$PLATFORM_VERSION does not match version.json v$VERSION"
             exit 1
           fi
 
@@ -103,12 +114,14 @@ jobs:
           CLOUD_PORT: ${{ secrets.CLOUD_PORT }}
           CLOUD_USER: ${{ secrets.CLOUD_USER }}
           CLOUD_PATH: ${{ secrets.CLOUD_PATH }}
+          CLOUD_PLATFORM_PATH: ${{ secrets.CLOUD_PLATFORM_PATH }}
         run: |
           if [ -z "$CLOUD_SSH_KEY" ] || [ -z "$CLOUD_HOST" ] || [ -z "$CLOUD_PATH" ]; then
             echo "Cloud deploy secrets not configured; skip deploy"
             exit 0
           fi
           VERSION=$(node -p "require('./version.json').version")
+          PLATFORM_PATH="${CLOUD_PLATFORM_PATH:-/srv/media/技术部门/self-media-platform}"
           STAGE=$(mktemp -d)
           mkdir -p "$STAGE/server" "$STAGE/releases"
           cp -R dist "$STAGE/dist"
@@ -118,13 +131,25 @@ jobs:
             "${GITHUB_REF_NAME}" "$VERSION" "$VERSION" > "$STAGE/releases/latest.json"
           tar -czf /tmp/self-media-web.tgz -C "$STAGE" dist server/index.mjs releases
           rm -rf "$STAGE"
+
+          PLATFORM_STAGE=$(mktemp -d)
+          mkdir -p "$PLATFORM_STAGE/server"
+          cp -R platform/dist "$PLATFORM_STAGE/dist"
+          cp platform/server/index.mjs platform/server/update.mjs "$PLATFORM_STAGE/server/"
+          cp platform/version.json "$PLATFORM_STAGE/version.json"
+          tar -czf /tmp/self-media-platform.tgz -C "$PLATFORM_STAGE" dist server version.json
+          rm -rf "$PLATFORM_STAGE"
+
           mkdir -p ~/.ssh
           printf '%s' "$CLOUD_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           scp -i ~/.ssh/deploy_key -P "${CLOUD_PORT:-2222}" \
             -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes \
             /tmp/self-media-web.tgz "${CLOUD_USER:-root}@${CLOUD_HOST}:/tmp/self-media-web.tgz"
+          scp -i ~/.ssh/deploy_key -P "${CLOUD_PORT:-2222}" \
+            -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes \
+            /tmp/self-media-platform.tgz "${CLOUD_USER:-root}@${CLOUD_HOST}:/tmp/self-media-platform.tgz"
           ssh -i ~/.ssh/deploy_key -p "${CLOUD_PORT:-2222}" \
             -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes \
             "${CLOUD_USER:-root}@${CLOUD_HOST}" \
-            "rm -rf '$CLOUD_PATH/dist' && tar -xzf /tmp/self-media-web.tgz -C '$CLOUD_PATH' && rm -f /tmp/self-media-web.tgz && systemctl restart self-media-mobile && systemctl is-active self-media-mobile"
+            "rm -rf '$CLOUD_PATH/dist' && tar -xzf /tmp/self-media-web.tgz -C '$CLOUD_PATH' && rm -rf '$PLATFORM_PATH/dist' && tar -xzf /tmp/self-media-platform.tgz -C '$PLATFORM_PATH' && rm -f /tmp/self-media-web.tgz /tmp/self-media-platform.tgz && systemctl restart self-media-mobile smp-dashboard.service && systemctl is-active self-media-mobile smp-dashboard.service"

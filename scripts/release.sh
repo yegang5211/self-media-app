@@ -44,10 +44,13 @@ for name in ['package.json', 'package-lock.json']:
         if '' in d['packages']:
             d['packages']['']['version'] = version
     p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+platform_version = root / 'platform' / 'version.json'
+if platform_version.exists():
+    platform_version.write_text(json.dumps({'version': version}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 print(f'version={version} versionCode={code}')
 PY
 
-git -C "$ROOT" add version.json package.json package-lock.json
+git -C "$ROOT" add version.json package.json package-lock.json platform/version.json
 git -C "$ROOT" commit -m "chore(release): v$VERSION"
 git -C "$ROOT" tag "v$VERSION"
 git -C "$ROOT" push origin main
