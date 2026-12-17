@@ -22,33 +22,35 @@ if git -C "$ROOT" rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
   exit 1
 fi
 
-python3 - "$ROOT" "$VERSION" "${2:-}" <<'PY'
-import json, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-version = sys.argv[2]
-code_arg = sys.argv[3]
-vp = root / 'version.json'
-data = json.loads(vp.read_text(encoding='utf-8'))
-code = int(code_arg) if code_arg else int(data.get('versionCode', 0)) + 1
-if code <= int(data.get('versionCode', 0)):
-    raise SystemExit(f'versionCode 必须大于当前值 {data.get("versionCode")}')
-data = {'version': version, 'versionCode': code}
-vp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-for name in ['package.json', 'package-lock.json']:
-    p = root / name
-    if not p.exists():
-        continue
-    d = json.loads(p.read_text(encoding='utf-8'))
-    d['version'] = version
-    if name == 'package-lock.json' and isinstance(d.get('packages'), dict):
-        if '' in d['packages']:
-            d['packages']['']['version'] = version
-    p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-platform_version = root / 'platform' / 'version.json'
-if platform_version.exists():
-    platform_version.write_text(json.dumps({'version': version}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-print(f'version={version} versionCode={code}')
-PY
+ROOT_DIR="$ROOT" NEW_VERSION="$VERSION" NEW_CODE="${2:-}" node <<'JS'
+const fs = require('node:fs')
+const path = require('node:path')
+const root = process.env.ROOT_DIR
+const version = process.env.NEW_VERSION
+const codeArg = process.env.NEW_CODE || ''
+const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf-8'))
+const writeJson = (p, d) => fs.writeFileSync(p, JSON.stringify(d, null, 2) + '\n', 'utf-8')
+const vp = path.join(root, 'version.json')
+const cur = readJson(vp)
+const currentCode = Number(cur.versionCode || 0)
+const code = codeArg ? Number(codeArg) : currentCode + 1
+if (!Number.isInteger(code) || code <= currentCode) {
+  console.error(`versionCode 必须大于当前值 ${currentCode}`)
+  process.exit(1)
+}
+writeJson(vp, { version, versionCode: code })
+for (const name of ['package.json', 'package-lock.json']) {
+  const p = path.join(root, name)
+  if (!fs.existsSync(p)) continue
+  const d = readJson(p)
+  d.version = version
+  if (name === 'package-lock.json' && d.packages && d.packages['']) d.packages[''].version = version
+  writeJson(p, d)
+}
+const platformVersion = path.join(root, 'platform', 'version.json')
+if (fs.existsSync(platformVersion)) writeJson(platformVersion, { version })
+console.log(`version=${version} versionCode=${code}`)
+JS
 
 git -C "$ROOT" add version.json package.json package-lock.json platform/version.json
 git -C "$ROOT" commit -m "chore(release): v$VERSION"
