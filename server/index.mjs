@@ -20,6 +20,7 @@ const UPDATE_REPO = process.env.UPDATE_REPO || 'yegang5211/self-media-app'
 const UPDATE_CHECK_TTL_MS = Number(process.env.UPDATE_CHECK_TTL_MS || 5 * 60 * 1000)
 const UPDATE_APK_TTL_MS = Number(process.env.UPDATE_APK_TTL_MS || 10 * 60 * 1000)
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN || ''
+const RELEASES_DIR = path.resolve(__dirname, '..', 'releases')
 
 let updateCache = { at: 0, release: null }
 let apkCache = { key: '', at: 0, buf: null, name: '' }
@@ -118,7 +119,27 @@ async function handleUpdateApk(req, res) {
     return
   }
   const key = `${release.id || release.tag_name || ''}:${apk.id || apk.name}`
-  if (apkCache.key !== key || !apkCache.buf || Date.now() - apkCache.at > UPDATE_APK_TTL_MS) {
+  let localBuf = null
+  let localName = apk.name
+  try {
+    const meta = JSON.parse(fs.readFileSync(path.join(RELEASES_DIR, 'latest.json'), 'utf-8'))
+    const metaTag = String(meta.tag || meta.version || '').replace(/^v/i, '')
+    const releaseTag = String(release.tag_name || '').replace(/^v/i, '')
+    if (metaTag && releaseTag && metaTag === releaseTag) {
+      const file = path.join(RELEASES_DIR, path.basename(String(meta.file || 'latest.apk')))
+      const st = fs.statSync(file)
+      if (st.isFile() && st.size > 1024) {
+        localBuf = fs.readFileSync(file)
+        localName = String(meta.name || path.basename(file))
+      }
+    }
+  } catch {
+    localBuf = null
+  }
+
+  if (localBuf) {
+    apkCache = { key, at: Date.now(), buf: localBuf, name: localName }
+  } else if (apkCache.key !== key || !apkCache.buf || Date.now() - apkCache.at > UPDATE_APK_TTL_MS) {
     try {
       const r = await fetchWithTimeout(
         apk.browser_download_url,

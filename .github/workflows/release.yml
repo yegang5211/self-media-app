@@ -77,10 +77,17 @@ jobs:
           SKIP_WEB_BUILD: '1'
         run: bash scripts/build-apk.sh
 
+      - name: Normalize APK asset name
+        run: |
+          VERSION=$(node -p "require('./version.json').version")
+          APK=$(ls release/*.apk | head -1)
+          mv "$APK" "release/self-media-mobile-v${VERSION}.apk"
+          ls -lh release/*.apk
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: release/*.apk
+          files: release/self-media-mobile-*.apk
           name: "运营手机版 ${{ github.ref_name }}"
           body: |
             自动构建发布 ${{ github.ref_name }}。
@@ -101,10 +108,19 @@ jobs:
             echo "Cloud deploy secrets not configured; skip deploy"
             exit 0
           fi
+          VERSION=$(node -p "require('./version.json').version")
+          STAGE=$(mktemp -d)
+          mkdir -p "$STAGE/server" "$STAGE/releases"
+          cp -R dist "$STAGE/dist"
+          cp server/index.mjs "$STAGE/server/index.mjs"
+          cp "release/self-media-mobile-v${VERSION}.apk" "$STAGE/releases/latest.apk"
+          printf '{"tag":"%s","version":"%s","file":"latest.apk","name":"self-media-mobile-v%s.apk"}\n' \
+            "${GITHUB_REF_NAME}" "$VERSION" "$VERSION" > "$STAGE/releases/latest.json"
+          tar -czf /tmp/self-media-web.tgz -C "$STAGE" dist server/index.mjs releases
+          rm -rf "$STAGE"
           mkdir -p ~/.ssh
           printf '%s' "$CLOUD_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          tar -czf /tmp/self-media-web.tgz dist server/index.mjs
           scp -i ~/.ssh/deploy_key -P "${CLOUD_PORT:-2222}" \
             -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes \
             /tmp/self-media-web.tgz "${CLOUD_USER:-root}@${CLOUD_HOST}:/tmp/self-media-web.tgz"
