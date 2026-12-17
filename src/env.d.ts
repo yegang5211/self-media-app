@@ -11,4 +11,5 @@ interface SelfMediaAppBridge {
 
 interface Window {
   SelfMediaApp?: SelfMediaAppBridge
+  __smCheckUpdate?: (force?: boolean) => string
 }

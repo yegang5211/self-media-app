@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
 
     private static final int MENU_REFRESH = 1;
     private static final int MENU_CHECK = 2;
+    private static final int MENU_UPDATE = 3;
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 60000;
 
@@ -45,6 +46,7 @@ public class MainActivity extends Activity {
     private String appBaseUrl;
     private String accessToken;
     private boolean waitingForInstallPermission = false;
+    private boolean pageReady = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -85,6 +87,11 @@ public class MainActivity extends Activity {
                 }
                 return handleNavigation(request.getUrl());
             }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                pageReady = true;
+            }
         });
         webView.addJavascriptInterface(new UpdateBridge(), "SelfMediaApp");
         setContentView(webView);
@@ -114,6 +121,22 @@ public class MainActivity extends Activity {
             waitingForInstallPermission = false;
             startSelfUpdate();
         }
+        if (pageReady && webView != null) {
+            webView.postDelayed(() -> triggerWebUpdateCheck(false), 600);
+        }
+    }
+
+    private void triggerWebUpdateCheck(boolean manual) {
+        if (webView == null) {
+            return;
+        }
+        webView.evaluateJavascript(
+                "(function(){ if (window.__smCheckUpdate) return window.__smCheckUpdate(" + manual + "); return 'not-ready'; })()",
+                value -> {
+                    if (manual && (value == null || value.contains("not-ready") || value.equalsIgnoreCase("null"))) {
+                        Toast.makeText(this, "页面还在加载，请稍后再试", Toast.LENGTH_SHORT).show();
+                    }
+                });
     }
 
     private void startSelfUpdate() {
@@ -357,6 +380,7 @@ public class MainActivity extends Activity {
     public boolean onCreateOptionsMenu(Menu menu) {
         menu.add(Menu.NONE, MENU_REFRESH, 1, "刷新");
         menu.add(Menu.NONE, MENU_CHECK, 2, "连接自检");
+        menu.add(Menu.NONE, MENU_UPDATE, 3, "检查更新");
         return super.onCreateOptionsMenu(menu);
     }
 
@@ -370,6 +394,9 @@ public class MainActivity extends Activity {
                 return true;
             case MENU_CHECK:
                 checkConnection();
+                return true;
+            case MENU_UPDATE:
+                triggerWebUpdateCheck(true);
                 return true;
             default:
                 return super.onOptionsItemSelected(item);

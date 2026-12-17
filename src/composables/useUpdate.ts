@@ -99,6 +99,11 @@ export function useUpdate() {
   }
 
   onMounted(() => {
+    // 供 Android 外壳在 App 回到前台 / 手动「检查更新」时调用
+    window.__smCheckUpdate = (force = false) => {
+      void check(force)
+      return 'ok'
+    }
     timer = window.setTimeout(() => void check(), 2500)
     focusTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void check()
@@ -110,6 +115,7 @@ export function useUpdate() {
     if (timer) window.clearTimeout(timer)
     if (focusTimer) window.clearInterval(focusTimer)
     document.removeEventListener('visibilitychange', onVisibility)
+    if (window.__smCheckUpdate) delete window.__smCheckUpdate
   })
 
   return { latest, open, checking, check, dismiss }
