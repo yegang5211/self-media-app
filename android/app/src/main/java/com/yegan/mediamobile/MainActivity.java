@@ -20,8 +20,6 @@ import android.webkit.WebViewClient;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.core.content.FileProvider;
-
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -46,6 +44,7 @@ public class MainActivity extends Activity {
     private LocalServer server;
     private String appBaseUrl;
     private String accessToken;
+    private boolean waitingForInstallPermission = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -108,18 +107,28 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (waitingForInstallPermission && getPackageManager().canRequestPackageInstalls()) {
+            waitingForInstallPermission = false;
+            startSelfUpdate();
+        }
+    }
+
     private void startSelfUpdate() {
         if (!getPackageManager().canRequestPackageInstalls()) {
+            waitingForInstallPermission = true;
             new AlertDialog.Builder(this)
                     .setTitle("需要允许安装未知应用")
-                    .setMessage("请允许「" + getString(R.string.app_name) + "」安装应用，返回后再次点击更新。")
+                    .setMessage("请允许「" + getString(R.string.app_name) + "」安装应用，授权后会自动开始下载新版本。")
                     .setPositiveButton("去设置", (dialog, which) -> {
                         Intent intent = new Intent(
                                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                 Uri.parse("package:" + getPackageName()));
                         startActivity(intent);
                     })
-                    .setNegativeButton("取消", null)
+                    .setNegativeButton("取消", (dialog, which) -> waitingForInstallPermission = false)
                     .show();
             return;
         }
@@ -220,7 +229,11 @@ public class MainActivity extends Activity {
 
     private void installApk(File apkFile) {
         try {
-            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apkFile);
+            Uri uri = new Uri.Builder()
+                    .scheme("content")
+                    .authority(getPackageName() + ".fileprovider")
+                    .appendPath(apkFile.getName())
+                    .build();
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(uri, "application/vnd.android.package-archive");
             intent.setClipData(ClipData.newRawUri("apk", uri));
