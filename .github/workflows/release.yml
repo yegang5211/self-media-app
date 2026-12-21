@@ -85,7 +85,6 @@ jobs:
       - name: Build signed APK
         env:
           ACCESS_TOKEN: ${{ secrets.ACCESS_TOKEN }}
-          SKIP_WEB_BUILD: '1'
         run: bash scripts/build-apk.sh
 
       - name: Normalize APK asset name
@@ -103,8 +102,8 @@ jobs:
           body: |
             自动构建发布 ${{ github.ref_name }}。
 
-            - 安卓安装包见本页附件
-            - 手机版 App 与网页端会自动检查并提示更新
+            - 网页版已自动部署到腾讯云，App 内刷新即可加载最新页面
+            - 安卓安装包用于首次安装或原生外壳更新
             - 签名：Android v2/v3
 
       - name: Deploy web to cloud
