@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import AppHeader from '../components/AppHeader.vue'
 import DetailSheet from '../components/DetailSheet.vue'
 import KpiCard from '../components/KpiCard.vue'
@@ -35,7 +35,6 @@ const rowOpen = ref(false)
 const selectedRow = ref<ReleaseRow | null>(null)
 
 let reqSeq = 0
-let timer: number | undefined
 
 const release = computed(() => dash.value?.release || null)
 const EMPTY_SUMMARY: ReleaseSummary = {
@@ -150,12 +149,6 @@ function focusBlocker(b: { row_slot?: string; slot?: string; platform?: string }
 
 onMounted(() => {
   void load()
-  timer = window.setInterval(() => {
-    if (document.visibilityState === 'visible' && activeDate.value === todayBJ()) void load(true)
-  }, 60000)
-})
-onUnmounted(() => {
-  if (timer) window.clearInterval(timer)
 })
 watch(activeDate, () => {
   dash.value = null

@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from './Icon.vue'
 import { activeDate, openDateSheet, todayBJ } from '../composables/useApp'
 import { prettyDate } from '../api'
+
+const AUTO_REFRESH_MS = 10 * 60 * 1000
 
 const props = defineProps<{
   title: string
@@ -17,11 +20,52 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'refresh'): void }>()
 const router = useRouter()
 
+let autoTimer: number | undefined
+let lastRefreshAt = Date.now()
+
 function goBack() {
   if (!props.back) return
   if (window.history.length > 1) router.back()
   else router.push('/more')
 }
+
+function triggerAutoRefresh() {
+  if (!props.showRefresh || props.refreshing) return
+  lastRefreshAt = Date.now()
+  emit('refresh')
+}
+
+function manualRefresh() {
+  lastRefreshAt = Date.now()
+  emit('refresh')
+}
+
+function syncAutoTimer() {
+  if (autoTimer) {
+    window.clearInterval(autoTimer)
+    autoTimer = undefined
+  }
+  if (!props.showRefresh) return
+  autoTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible') triggerAutoRefresh()
+  }, AUTO_REFRESH_MS)
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible' && Date.now() - lastRefreshAt >= AUTO_REFRESH_MS) {
+    triggerAutoRefresh()
+  }
+}
+
+onMounted(() => {
+  syncAutoTimer()
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+onUnmounted(() => {
+  if (autoTimer) window.clearInterval(autoTimer)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
+watch(() => props.showRefresh, syncAutoTimer)
 </script>
 
 <template>
@@ -50,7 +94,7 @@ function goBack() {
           class="icon-btn"
           :class="{ spinning: refreshing }"
           aria-label="刷新数据"
-          @click="emit('refresh')"
+          @click="manualRefresh"
         >
           <Icon name="refresh" :size="19" />
         </button>
