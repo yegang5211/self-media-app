@@ -1,7 +1,7 @@
 {
   "name": "self-media-mobile",
   "private": true,
-  "version": "1.2.4",
+  "version": "1.2.5",
   "type": "module",
   "description": "自媒体运营平台 · 手机版（只读移动端）",
   "scripts": {
