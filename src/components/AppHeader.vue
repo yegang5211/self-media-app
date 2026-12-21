@@ -21,6 +21,7 @@ const emit = defineEmits<{ (e: 'refresh'): void }>()
 const router = useRouter()
 
 let autoTimer: number | undefined
+let heartbeat: number | undefined
 let lastRefreshAt = Date.now()
 
 function goBack() {
@@ -29,43 +30,90 @@ function goBack() {
   else router.push('/more')
 }
 
+function clearAutoTimer() {
+  if (autoTimer) {
+    window.clearTimeout(autoTimer)
+    autoTimer = undefined
+  }
+}
+
+function scheduleAutoRefresh() {
+  clearAutoTimer()
+  if (!props.showRefresh) return
+  const remaining = Math.max(1000, AUTO_REFRESH_MS - (Date.now() - lastRefreshAt))
+  autoTimer = window.setTimeout(() => {
+    autoTimer = undefined
+    checkRefreshIfDue()
+  }, remaining)
+}
+
 function triggerAutoRefresh() {
-  if (!props.showRefresh || props.refreshing) return
+  if (!props.showRefresh) return
+  if (props.refreshing) return
   lastRefreshAt = Date.now()
   emit('refresh')
+  scheduleAutoRefresh()
+}
+
+function checkRefreshIfDue() {
+  if (!props.showRefresh) return
+  if (Date.now() - lastRefreshAt >= AUTO_REFRESH_MS) {
+    if (props.refreshing) {
+      // 上一次刷新还没结束：稍后再检查，不要丢掉这次到期
+      clearAutoTimer()
+      autoTimer = window.setTimeout(checkRefreshIfDue, 5000)
+      return
+    }
+    triggerAutoRefresh()
+    return
+  }
+  scheduleAutoRefresh()
 }
 
 function manualRefresh() {
   lastRefreshAt = Date.now()
   emit('refresh')
-}
-
-function syncAutoTimer() {
-  if (autoTimer) {
-    window.clearInterval(autoTimer)
-    autoTimer = undefined
-  }
-  if (!props.showRefresh) return
-  autoTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') triggerAutoRefresh()
-  }, AUTO_REFRESH_MS)
+  scheduleAutoRefresh()
 }
 
 function onVisibilityChange() {
-  if (document.visibilityState === 'visible' && Date.now() - lastRefreshAt >= AUTO_REFRESH_MS) {
-    triggerAutoRefresh()
+  if (document.visibilityState === 'visible') {
+    checkRefreshIfDue()
+  }
+}
+
+function onUserInteraction() {
+  if (Date.now() - lastRefreshAt >= AUTO_REFRESH_MS) {
+    checkRefreshIfDue()
   }
 }
 
 onMounted(() => {
-  syncAutoTimer()
+  // 供 Android 外壳回到前台时调用
+  window.__smRefreshIfDue = checkRefreshIfDue
+  scheduleAutoRefresh()
+  // 兜底：手机 WebView 后台可能冻结定时器，恢复后最多 60 秒内补刷新
+  heartbeat = window.setInterval(() => {
+    if (document.visibilityState === 'visible') checkRefreshIfDue()
+  }, 60_000)
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('focus', onVisibilityChange)
+  window.addEventListener('pageshow', onVisibilityChange)
+  document.addEventListener('pointerdown', onUserInteraction, true)
 })
 onUnmounted(() => {
-  if (autoTimer) window.clearInterval(autoTimer)
+  clearAutoTimer()
+  if (heartbeat) window.clearInterval(heartbeat)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('focus', onVisibilityChange)
+  window.removeEventListener('pageshow', onVisibilityChange)
+  document.removeEventListener('pointerdown', onUserInteraction, true)
+  if (window.__smRefreshIfDue === checkRefreshIfDue) delete window.__smRefreshIfDue
 })
-watch(() => props.showRefresh, syncAutoTimer)
+watch(() => props.showRefresh, () => {
+  lastRefreshAt = Date.now()
+  scheduleAutoRefresh()
+})
 </script>
 
 <template>

@@ -144,7 +144,7 @@ function acctOf(row: any) {
   if (!a) return ''
   if (a.startsWith(p + '·')) return a.slice(p.length + 1)
   if (a === p) return ''
-  return a.replace(/^(头条|快手|公众号)·/, '')
+  return a.replace(/^(头条|快手|公众号|抖音|小红书)·/, '')
 }
 
 async function load() {

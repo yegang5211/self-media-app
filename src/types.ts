@@ -221,7 +221,9 @@ export interface CommentThreadItem {
   at?: string
   text?: string
   replied_by_us?: boolean
-  replied?: boolean
+  replied?: boolean | null
+  replied_unknown?: boolean
+  reply_count?: number | null
   reply_is_alt?: boolean
   followup?: boolean
 }
@@ -249,6 +251,8 @@ export interface CommentRow {
   thread?: CommentThreadItem[]
   replied?: number | null
   reply_rate?: number | null
+  reply_unknown?: number | null
+  count_only?: boolean
   followup?: number | null
   zero_reply_days?: number | null
   zero_reply_note?: string
@@ -264,8 +268,10 @@ export interface CommentsSummary {
   threads: number | null
   replied: number | null
   reply_rate: number | null
+  reply_unknown?: number | null
   followup: number | null
   unreadable: number
+  pending?: number
 }
 
 export interface CommentsPayload {

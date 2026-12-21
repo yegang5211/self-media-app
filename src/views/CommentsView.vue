@@ -32,14 +32,27 @@ function repliedRate(r: CommentRow): string {
 
 function threadLabel(c: CommentThreadItem): string {
   if (c.replied_by_us) return '我方已回'
+  if (c.replied_unknown) return '有回复·身份未知'
   if (c.replied && c.reply_is_alt) return '仅小号回'
   if (c.replied) return '已回'
   return '未回'
 }
 function threadTone(c: CommentThreadItem): string {
   if (c.replied_by_us) return 'success'
+  if (c.replied_unknown) return 'neutral'
   if (c.replied) return 'neutral'
   return 'warning'
+}
+function detailStatusLabel(r: CommentRow): string {
+  if (r.status === 'pending') return '待抓取'
+  if (r.status !== 'ok') return '读不到'
+  if (r.count_only) return '仅条数'
+  return r.basis_type === 'read' ? '直读' : basisWord(r)
+}
+function detailStatusTone(r: CommentRow): string {
+  if (r.status === 'pending' || r.count_only) return 'warning'
+  if (r.status !== 'ok') return 'danger'
+  return r.basis_type === 'read' ? 'success' : 'warning'
 }
 
 function basisWord(r: CommentRow): string {
@@ -159,6 +172,15 @@ const detailRate = computed(() => (detail.value ? repliedRate(detail.value) : ''
         </div>
       </section>
 
+      <div v-if="summary.pending" class="info-line">
+        <Icon name="clock" :size="14" />
+        <span>另有 {{ summary.pending }} 档在最近一次评论抓取后发布，待下一轮抓取后更新（不计入读不到）。</span>
+      </div>
+      <div v-if="summary.reply_unknown" class="info-line">
+        <Icon name="info" :size="14" />
+        <span>有 {{ summary.reply_unknown }} 条评论的回复人身份读不到，我方已回／回复率暂不计算。</span>
+      </div>
+
       <div v-if="data.alt_accounts && data.alt_accounts.configured === false && data.alt_accounts.note" class="info-line">
         <Icon name="info" :size="14" />
         <span>{{ data.alt_accounts.note }}</span>
@@ -175,53 +197,69 @@ const detailRate = computed(() => (detail.value ? repliedRate(detail.value) : ''
           @keydown.enter="openDetail(r)"
         >
           <div class="cc-top">
-            <span class="cc-sym" :class="{ warn: r.sym === '▶', bad: r.sym === '?' }">{{ r.sym || '·' }}</span>
+            <span class="cc-sym" :class="{ warn: r.sym === '▶' || r.sym === '…', bad: r.sym === '?' }">{{ r.sym || '·' }}</span>
             <div class="cc-head">
               <b>{{ r.platform }}<template v-if="r.account">·{{ r.account }}</template></b>
               <span>{{ r.work?.slot || '—' }} · {{ r.gid || '无 gid' }}</span>
             </div>
-            <span class="cc-new" :class="{ pending: r.comments_new === null || r.comments_new === undefined }">
-              {{ r.comments_new === null || r.comments_new === undefined ? '读不到' : `+${r.comments_new}` }}
+            <span class="cc-new" :class="{ pending: r.status !== 'ok' || r.comments_new === null || r.comments_new === undefined }">
+              {{ r.status === 'pending' ? '待抓取' : (r.comments_new === null || r.comments_new === undefined ? '读不到' : `+${r.comments_new}`) }}
             </span>
           </div>
 
           <h3 class="cc-title">{{ r.work?.title || '（无标题）' }}</h3>
 
-          <div class="cc-stats">
-            <div>
-              <span>评论总数</span>
-              <b>{{ numText(r.comments_total) }}</b>
-            </div>
-            <div>
-              <span>已回 / 回复率</span>
-              <b>{{ repliedRate(r) }}</b>
-            </div>
-            <div>
-              <span>再接话</span>
-              <b :class="{ bad: (r.followup || 0) > 0 }">{{ numText(r.followup) }}</b>
-            </div>
-            <div>
-              <span>连续零回复</span>
-              <b :class="{ bad: (r.zero_reply_days || 0) >= 2 }">
-                {{ r.zero_reply_days === null || r.zero_reply_days === undefined ? '不可判定' : `${r.zero_reply_days} 天` }}
-              </b>
-            </div>
+          <div v-if="r.status !== 'ok'" class="cc-unread" :class="{ 'cc-unread--pending': r.status === 'pending' }">
+            <Icon :name="r.status === 'pending' ? 'clock' : 'alert-triangle'" :size="14" />
+            {{ r.status === 'pending' ? '待抓取：' : '读不到：' }}{{ r.why || '没有说明' }}
           </div>
+          <template v-else>
+            <div class="cc-stats" :class="{ 'cc-stats--two': r.count_only }">
+              <div>
+                <span>评论总数</span>
+                <b>{{ numText(r.comments_total) }}</b>
+              </div>
+              <div v-if="r.count_only">
+                <span>新增评论</span>
+                <b>{{ numText(r.comments_new) }}</b>
+              </div>
+              <template v-else>
+                <div>
+                  <span>已回 / 回复率</span>
+                  <b>{{ repliedRate(r) }}</b>
+                </div>
+                <div>
+                  <span>再接话</span>
+                  <b :class="{ bad: (r.followup || 0) > 0 }">{{ numText(r.followup) }}</b>
+                </div>
+                <div>
+                  <span>连续零回复</span>
+                  <b :class="{ bad: (r.zero_reply_days || 0) >= 2 }">
+                    {{ r.zero_reply_days === null || r.zero_reply_days === undefined ? '不可判定' : `${r.zero_reply_days} 天` }}
+                  </b>
+                </div>
+              </template>
+            </div>
 
-          <div v-if="r.status !== 'ok'" class="cc-unread">
-            <Icon name="alert-triangle" :size="14" /> 读不到：{{ r.why || '没有说明' }}
-          </div>
-          <template v-else-if="r.thread && r.thread.length">
-            <div v-for="(c, j) in r.thread.slice(0, 2)" :key="j" class="thread-preview">
-              <span class="tp-who">{{ c.author_masked || '读者' }}</span>
-              <span class="tp-text">{{ c.text }}</span>
-              <span class="tp-tag" :class="threadTone(c)">{{ threadLabel(c) }}</span>
+            <div v-if="r.count_only" class="cc-unread cc-unread--info">
+              <Icon name="info" :size="14" /> 仅读到平台评论数；评论原文和回复情况未接入
             </div>
-            <div v-if="r.thread.length > 2" class="tp-more">另有 {{ r.thread.length - 2 }} 条评论，点开看全部 ›</div>
+            <div v-else-if="r.reply_unknown" class="cc-unread cc-unread--info">
+              <Icon name="info" :size="14" /> 其中 {{ r.reply_unknown }} 条评论有回复，但接口不提供回复人，回复率按「读不到」显示
+            </div>
+
+            <template v-if="r.thread && r.thread.length">
+              <div v-for="(c, j) in r.thread.slice(0, 2)" :key="j" class="thread-preview">
+                <span class="tp-who">{{ c.author_masked || '读者' }}</span>
+                <span class="tp-text">{{ c.text }}</span>
+                <span class="tp-tag" :class="threadTone(c)">{{ threadLabel(c) }}</span>
+              </div>
+              <div v-if="r.thread.length > 2" class="tp-more">另有 {{ r.thread.length - 2 }} 条评论，点开看全部 ›</div>
+            </template>
+            <div v-else-if="!r.count_only" class="cc-zero">
+              {{ r.basis_type === 'inferred' ? '推断 0 条（没有直读）' : '读过，到读数时刻 0 条评论' }}
+            </div>
           </template>
-          <div v-else class="cc-zero">
-            {{ r.basis_type === 'inferred' ? '推断 0 条（没有直读）' : '读过，到读数时刻 0 条评论' }}
-          </div>
 
           <div class="cc-foot">
             <span>读于 {{ r.read_at || '—' }}</span>
@@ -251,26 +289,46 @@ const detailRate = computed(() => (detail.value ? repliedRate(detail.value) : ''
         <div class="row-detail__head">
           <div class="row-detail__pills">
             <StatusPill
-              :label="detail.status === 'ok' ? (detail.basis_type === 'read' ? '直读' : basisWord(detail)) : '读不到'"
-              :tone="detail.status === 'ok' ? (detail.basis_type === 'read' ? 'success' : 'warning') : 'danger'"
+              :label="detailStatusLabel(detail)"
+              :tone="detailStatusTone(detail)"
             />
             <span v-if="detail.read_at" class="fresh-tag"><i></i>{{ detail.read_at }}</span>
           </div>
           <h3 class="row-detail__title">{{ detail.work?.title || '（无标题）' }}</h3>
         </div>
 
-        <div class="cc-stats cc-stats--detail">
-          <div><span>新增评论</span><b>{{ numText(detail.comments_new) }}</b></div>
+        <div v-if="detail.status === 'ok'" class="cc-stats cc-stats--detail" :class="{ 'cc-stats--two': detail.count_only }">
           <div><span>评论总数</span><b>{{ numText(detail.comments_total) }}</b></div>
-          <div><span>已回 / 回复率</span><b>{{ detailRate }}</b></div>
-          <div><span>对方再接话</span><b :class="{ bad: (detail.followup || 0) > 0 }">{{ numText(detail.followup) }}</b></div>
-          <div><span>连续零回复</span><b :class="{ bad: (detail.zero_reply_days || 0) >= 2 }">{{ numText(detail.zero_reply_days) }} 天</b></div>
-          <div><span>状态符</span><b>{{ detail.sym || '—' }}</b></div>
+          <div v-if="detail.count_only"><span>新增评论</span><b>{{ numText(detail.comments_new) }}</b></div>
+          <template v-else>
+            <div><span>新增评论</span><b>{{ numText(detail.comments_new) }}</b></div>
+            <div><span>已回 / 回复率</span><b>{{ detailRate }}</b></div>
+            <div><span>对方再接话</span><b :class="{ bad: (detail.followup || 0) > 0 }">{{ numText(detail.followup) }}</b></div>
+            <div>
+              <span>连续零回复</span>
+              <b :class="{ bad: (detail.zero_reply_days || 0) >= 2 }">
+                {{ detail.zero_reply_days === null || detail.zero_reply_days === undefined ? '不可判定' : `${detail.zero_reply_days} 天` }}
+              </b>
+            </div>
+            <div><span>状态符</span><b>{{ detail.sym || '—' }}</b></div>
+          </template>
         </div>
 
-        <div v-if="detail.status !== 'ok'" class="alert-box danger">
+        <div v-if="detail.status === 'pending'" class="alert-box amber">
+          <span class="alert-dot"></span>
+          <div><b>待抓取</b><p>{{ detail.why || '该作品发布晚于最近一次评论抓取，待下一轮抓取后更新。' }}</p></div>
+        </div>
+        <div v-else-if="detail.status !== 'ok'" class="alert-box danger">
           <span class="alert-dot"></span>
           <div><b>这一档读不到</b><p>{{ detail.why || '没有说明' }}</p></div>
+        </div>
+        <div v-else-if="detail.count_only" class="alert-box amber">
+          <span class="alert-dot"></span>
+          <div><b>仅读到评论数</b><p>平台指标能读到评论 {{ numText(detail.comments_total) }} 条；评论原文和回复情况未接入，不按 0 计。</p></div>
+        </div>
+        <div v-else-if="detail.reply_unknown" class="alert-box amber">
+          <span class="alert-dot"></span>
+          <div><b>回复情况读不到</b><p>其中 {{ detail.reply_unknown }} 条评论有回复，但平台接口不提供回复人，无法判断是否我方已回；回复率不计算，不当作 0%。</p></div>
         </div>
 
         <section v-if="detail.thread && detail.thread.length" class="sheet-section">
@@ -291,7 +349,9 @@ const detailRate = computed(() => (detail.value ? repliedRate(detail.value) : ''
         </section>
         <section v-else class="sheet-section">
           <h3 class="sheet-section__title">评论原文</h3>
-          <div v-if="detail.status !== 'ok'" class="cc-unread">读不到：{{ detail.why || '没有说明' }}</div>
+          <div v-if="detail.status === 'pending'" class="cc-unread cc-unread--pending">待抓取：{{ detail.why || '待下一轮评论抓取后更新' }}</div>
+          <div v-else-if="detail.status !== 'ok'" class="cc-unread">读不到：{{ detail.why || '没有说明' }}</div>
+          <div v-else-if="detail.count_only" class="cc-zero">仅读到平台评论数（{{ numText(detail.comments_total) }} 条），评论原文未接入。</div>
           <div v-else-if="detail.basis_type === 'inferred'" class="alert-box amber">
             <span class="alert-dot"></span>
             <div><b>推断 0 条（没有直读）</b><p>{{ basisText(detail) }}</p></div>

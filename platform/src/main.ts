@@ -14,6 +14,7 @@ import Templates from './views/Templates.vue'
 import Topics from './views/Topics.vue'
 import Admin from './views/Admin.vue'
 import Comments from './views/Comments.vue'
+import Traffic from './views/Traffic.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -28,6 +29,7 @@ const router = createRouter({
     { path: '/topics', component: Topics },
     { path: '/admin', component: Admin },
     { path: '/comments', component: Comments },
+    { path: '/traffic', component: Traffic },
   ],
 })
 

@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { execSync } from 'node:child_process'
+import crypto from 'node:crypto'
 
 export const ROOT = '/srv/media'
 const OPS = path.join(ROOT, '运营指挥部')
@@ -33,6 +34,199 @@ export function readJson(rel) {
     return { ok: true, data: JSON.parse(t), source: src(abs) }
   } catch (e) {
     return { ok: false, error: `${e.code || e.name}: ${e.message}`.slice(0, 160), source: src(abs) }
+  }
+}
+
+// 数据分析·历史洞察（COO 2026-12-20 08:55）：只读数据分析部门产出的
+// `运营指挥部/数据/文章表现-<date>.json`。文件缺失 ⇒ exists:false（页面显示「今日分析未生成」）；
+// 坏 JSON ⇒ ok:false/读不到；不调模型、不现算任何数字，文件内容原样交给前端。
+const ANALYSIS_DIR = process.env.SMP_HISTORY_DIR || path.join(ROOT, '运营指挥部', '数据')
+
+export function readHistoryInsights(date) {
+  const fn = `文章表现-${date}.json`
+  const abs = path.join(ANALYSIS_DIR, fn)
+  const r = readJson(abs)
+  if (!r.ok) {
+    const exists = fs.existsSync(abs)
+    if (!exists) {
+      return { ok: true, exists: false, date, message: '今日分析未生成', source: src(abs) }
+    }
+    return { ok: false, exists: true, date, message: '读不到', error: r.error, source: r.source }
+  }
+  const d = r.data && typeof r.data === 'object' ? r.data : {}
+  return {
+    ok: true, exists: true, date,
+    data_date: d.date || d.data_date || date,
+    generated_at: d.generated_at || null,
+    read_at: stamp(),
+    source: r.source,
+    data: d,
+  }
+}
+
+// 流量分析（老板 2026-12-20 15:10；需求 技术部门/需求-流量分析-20261220.md）：
+// 只读数据分析部门产出的 `运营指挥部/数据/流量分析-<date>.json`。缺文件 ⇒ exists:false
+// （页面显示「今日流量分析未生成」）；坏 JSON ⇒ ok:false/读不到；不调模型、不现算、不直连平台。
+const TRAFFIC_DIR = process.env.SMP_TRAFFIC_DIR || ANALYSIS_DIR
+
+// 流量目标（COO 2026-12-21 定稿；规范-流量目标设计-2026-12-21.md）：
+// 单一事实源 `运营指挥部/数据/流量目标.json`，只读；校验门是 运营指挥部/tools/goal-gate.py。
+// 这里只做展示层派生（日目标/周目标/本周累计/达成率/待基线清单），读不到一律 null，不落 0。
+const GOALS_FILE = process.env.SMP_GOALS_FILE || path.join(ROOT, '运营指挥部', '数据', '流量目标.json')
+
+function _numOrNull(v) {
+  if (typeof v === 'boolean' || v === null || v === undefined) return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+function _isNumStrict(v) { return typeof v === 'number' && Number.isFinite(v) }
+function _weekRange(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ''))
+  if (!m) return null
+  const t = Date.UTC(+m[1], +m[2] - 1, +m[3])
+  const dow = new Date(t).getUTCDay()
+  const off = (dow + 6) % 7   // 周一=0
+  const fmt = ms => new Date(ms).toISOString().slice(0, 10)
+  return { from: fmt(t - off * 86400000), to: fmt(t + (6 - off) * 86400000) }
+}
+function _weekActualFromTrend(trend, account, metric, wr) {
+  if (!wr || !Array.isArray(trend)) return null
+  const usePlays = /播放/.test(String(metric || ''))
+  const key = usePlays ? 'plays' : 'reads'
+  let any = false, sum = 0
+  for (const t of trend) {
+    if (!t || typeof t !== 'object') continue
+    if (String(t.account || '') !== String(account || '')) continue
+    const d = String(t.date || '')
+    if (d < wr.from || d > wr.to) continue
+    const v = _numOrNull(t[key])
+    if (v === null) continue
+    any = true
+    sum += v
+  }
+  return any ? sum : null
+}
+
+export function readTrafficGoals(trafficData = null) {
+  const abs = GOALS_FILE
+  if (!fs.existsSync(abs)) {
+    return { ok: false, exists: false, error: '流量目标文件不存在：运营指挥部/数据/流量目标.json',
+             source: src(abs), rows: [], todos: [], coverage: null, sums: null, read_at: stamp() }
+  }
+  let raw, data
+  try {
+    raw = fs.readFileSync(abs, 'utf8')
+    data = JSON.parse(raw)
+  } catch (e) {
+    return { ok: false, exists: true, error: ('读不到：' + (e.code || e.name || 'JSON') + ': ' + e.message).slice(0, 200),
+             source: src(abs), rows: [], todos: [], coverage: null, sums: null, read_at: stamp() }
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.rows)) {
+    return { ok: false, exists: true, error: '流量目标文件结构不对（缺 rows 数组）',
+             source: src(abs), rows: [], todos: [], coverage: null, sums: null, read_at: stamp() }
+  }
+  let sha16 = null
+  try { sha16 = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16) } catch { }
+  const wr = _weekRange(data.date)
+  const rawRows = data.rows.filter(r => r && typeof r === 'object')
+  const trend = trafficData && Array.isArray(trafficData.trend) ? trafficData.trend : []
+  const rows = rawRows.map(r => {
+    const b = (r.baseline && typeof r.baseline === 'object') ? r.baseline : {}
+    const target = _isNumStrict(r.target) ? r.target : null
+    const pending = String(r.status || '') === '待基线' || target === null
+    const lv = String(r.level || '')
+    let dailyTarget = null
+    if (!pending && target !== null && (lv === 'L0-T' || lv === 'L1' || lv === 'L2')) dailyTarget = Math.round(target / 30)
+    const weeklyTarget = (!pending && target !== null && (lv === 'L0-T' || lv === 'L1' || lv === 'L2')) ? Math.round(target / 30 * 7) : null
+    return {
+      ...r,
+      is_pending: pending,
+      daily_target: dailyTarget,
+      weekly_target: weeklyTarget,
+      week_actual: null,
+      achieve_pct: null,
+      data_date: (String(b.read_at || '').slice(0, 10)) || String(data.date || '') || null,
+    }
+  })
+  // 本周累计（仅 L0-T/L1/L2；来自 流量分析.trend 当周周一至周日；没数据保持 null=读不到，不落 0）
+  for (const r of rows) {
+    if (r.level === 'L2' && !r.is_pending) {
+      r.week_actual = _weekActualFromTrend(trend, r.account, r.metric, wr)
+    }
+  }
+  for (const r of rows) {
+    if (r.level !== 'L1' || r.is_pending) continue
+    const accs = rows.filter(x => x.level === 'L2' && String(x.platform) === String(r.platform))
+    const vals = accs.map(x => x.week_actual)
+    r.week_actual = (vals.length && vals.every(v => v !== null)) ? vals.reduce((a, b) => a + b, 0) : null
+  }
+  const l0t = rows.find(r => r.level === 'L0-T')
+  for (const r of rows) {
+    if (r.level === 'L0-T' && !r.is_pending) {
+      const plats = rows.filter(x => x.level === 'L1' && !x.is_pending)
+      const vals = plats.map(x => x.week_actual)
+      r.week_actual = (vals.length && vals.every(v => v !== null)) ? vals.reduce((a, b) => a + b, 0) : null
+    }
+    if (r.week_actual !== null && r.weekly_target) {
+      r.achieve_pct = Math.round((r.week_actual / r.weekly_target) * 1000) / 10
+    }
+  }
+  const l2 = rows.filter(r => r.level === 'L2')
+  const l1 = rows.filter(r => r.level === 'L1')
+  const accounts = l2.reduce((s, r) => s + (_isNumStrict(r.target) ? r.target : 0), 0)
+  const platforms = l1.reduce((s, r) => s + (_isNumStrict(r.target) ? r.target : 0), 0)
+  const total = l0t && _isNumStrict(l0t.target) ? l0t.target : null
+  const sums = {
+    accounts, platforms, total,
+    equal: total !== null && accounts === platforms && platforms === total,
+    pending_accounts: l2.filter(r => r.is_pending).length,
+    pending_platforms: l1.filter(r => r.is_pending).length,
+  }
+  const readableAccounts = l2.filter(r => !r.is_pending).length
+  const coverage = { readable: readableAccounts, total: l2.length,
+                     text: `${readableAccounts}/${l2.length}` }
+  const todos = rows.filter(r => r.is_pending && (r.level === 'L1' || r.level === 'L2')).map(r => ({
+    level: r.level, platform: r.platform, account: r.account, metric: r.metric,
+    owner: r.owner, reason: r.note || ((r.baseline || {}).source || '') || r.formula || '待基线',
+    formula: r.formula || '',
+  }))
+  const ok = sums.equal
+  return {
+    ok, exists: true, error: ok ? null : `合计不相等：Σ账号=${accounts} Σ平台=${platforms} L0-T=${total}`,
+    date: data.date || null,
+    version: data.version || null,
+    window: data.window || null,
+    baseline_window: data.baseline_window || null,
+    week_range: wr,
+    note: data.note || '',
+    totals: data.totals || {},
+    rows, todos, coverage, sums,
+    source: { ...src(abs), sha16 },
+    read_at: stamp(),
+  }
+}
+
+export function readTrafficAnalysis(date) {
+  const fn = `流量分析-${date}.json`
+  const abs = path.join(TRAFFIC_DIR, fn)
+  const r = readJson(abs)
+  if (!r.ok) {
+    const exists = fs.existsSync(abs)
+    const goals = readTrafficGoals(null)
+    if (!exists) {
+      return { ok: true, exists: false, date, message: '今日流量分析未生成', source: src(abs), goals }
+    }
+    return { ok: false, exists: true, date, message: '读不到', error: r.error, source: r.source, goals }
+  }
+  const d = (r.data && typeof r.data === 'object' && !Array.isArray(r.data)) ? r.data : {}
+  return {
+    ok: true, exists: true, date,
+    data_date: d.date || date,
+    generated_at: d.generated_at || null,
+    read_at: stamp(),
+    source: r.source,
+    data: d,
+    goals: readTrafficGoals(d),
   }
 }
 
@@ -174,7 +368,7 @@ export function readSchedule(date) {
     let platform = '', account = ''
     if (cols.mode === 'split') {
       const parts = platCell.split('·')
-      platform = /头条|快手|公众号|小红书/.test(parts[0]) ? parts[0].trim() : ''
+      platform = /头条|快手|公众号|小红书|抖音/.test(parts[0]) ? parts[0].trim() : ''
       account = (parts.length > 1 ? parts.slice(1).join('·') : parts[0]).trim()
     } else if (cols.mode === 'two' || cols.mode === 'acct') {
       platform = cols.mode === 'two' ? platCell.trim() : ''
@@ -226,6 +420,35 @@ export function readCommentsHistory(beforeDate, days = 14) {
     if (out.length >= days) break
   }
   return out
+}
+
+export function readCommentOutbox(date) {
+  // 互动待发箱（T-140）：运营指挥部/state/comment-outbox/<date>.jsonl（append-only，同 id 多行取最后一条）。
+  // 只读盘上文件，不直连平台、不发 POST。缺文件 => ok:false「读不到」；空文件 => ok:true rows:[]（已读过、确无入箱）。
+  const base = process.env.SMP_COMMENT_OUTBOX_DIR || path.join(OPS, 'state', 'comment-outbox')
+  const abs = path.join(base, `${date}.jsonl`)
+  let txt = ''
+  try {
+    txt = fs.readFileSync(abs, 'utf8')
+  } catch (e) {
+    return { ok: false, error: `${e.code || e.name}: ${e.message}`.slice(0, 160), source: src(abs), rows: [], bad_lines: 0 }
+  }
+  const byId = new Map()
+  const order = []
+  let bad = 0
+  for (const ln of txt.split('\n')) {
+    const t = ln.trim()
+    if (!t) continue
+    let r
+    try { r = JSON.parse(t) } catch { bad++; continue }
+    if (!r || typeof r !== 'object') { bad++; continue }
+    const id = String(r.id || '')
+    if (!id) { bad++; continue }
+    if (!byId.has(id)) order.push(id)
+    byId.set(id, r)
+  }
+  const rows = order.map(id => byId.get(id))
+  return { ok: true, error: '', source: src(abs), rows, bad_lines: bad }
 }
 
 export function readAltAccounts() {
@@ -466,7 +689,55 @@ const TOPIC_PLATFORMS = [
   { platform: 'tt', label: '头条' },
   { platform: 'ks', label: '快手' },
   { platform: 'gzh', label: '公众号' },
+  { platform: 'dy', label: '抖音' },
+  { platform: 'xhs', label: '小红书' },
 ]
+
+function readXhsTopicFallback(date) {
+  const dir = path.join(OPS, '选题池')
+  let names = []
+  try {
+    names = fs.readdirSync(dir)
+      .filter(f => /^xhs-.+\.json$/.test(f) && !f.includes('.bak') && f.endsWith(`-${date}.json`))
+      .sort()
+  } catch { return null }
+  if (!names.length) return null
+  const parts = names.map(fn => ({ fn, r: readJson(`运营指挥部/选题池/${fn}`) })).filter(x => x.r.ok)
+  if (!parts.length) return null
+  const items = []
+  const fetched = []
+  for (const { fn, r } of parts) {
+    const data = r.data || {}
+    const fileLane = fn.replace(/^xhs-/, '').replace(new RegExp(`-${date}\\.json$`), '')
+    const groupName = fileLane || data.lane || data.account_display_name || data.account || '小红书'
+    for (const it of (Array.isArray(data.items) ? data.items : [])) {
+      if (!it || typeof it !== 'object') continue
+      items.push({
+        ...it,
+        group: it.group || groupName,
+        account: it.account || groupName,
+        platform: 'xhs',
+      })
+    }
+    if (data.updated_at) fetched.push(String(data.updated_at))
+  }
+  const sourceList = parts.map(x => x.r.source)
+  const latestSource = sourceList.slice().sort((a, b) => String(b.mtime || '').localeCompare(String(a.mtime || '')))[0] || sourceList[0]
+  return {
+    source: {
+      ...latestSource,
+      path: sourceList.map(s => s.path).join('｜'),
+      read_at: latestSource.read_at,
+    },
+    data: {
+      date,
+      fetched_at: fetched.sort().slice(-1)[0] || null,
+      items,
+      groups: [],
+      note: '小红书候选池（按赛道合并，来自 xhs-*-<date>.json）',
+    },
+  }
+}
 
 function topicDateMs(s) {
   if (!s) return null
@@ -544,7 +815,12 @@ function topicMissingPool(p, date, anyLoaded) {
 export function readTopics(date) {
   const probe = TOPIC_PLATFORMS.map((p) => {
     const rel = `运营指挥部/选题池/${date}-${p.platform}.json`
-    return { p, rel, r: readJson(rel) }
+    let r = readJson(rel)
+    if (!r.ok && p.platform === 'xhs') {
+      const fb = readXhsTopicFallback(date)
+      if (fb) r = { ok: true, data: fb.data, source: fb.source }
+    }
+    return { p, rel, r }
   })
   const anyLoaded = probe.some(x => x.r.ok)
   const pools = probe.map(({ p, rel, r }) => {
@@ -571,7 +847,7 @@ export function readTopics(date) {
       date,
       missing: true,
       count: null,
-      error: `missing：${date} 这一天没有任何选题池文件（运营指挥部/选题池/${date}-{tt,ks,gzh}.json 都不存在）`,
+      error: `missing：${date} 这一天没有任何选题池文件（运营指挥部/选题池/${date}-{tt,ks,gzh,dy,xhs}.json 都不存在）`,
       pools,
     }
   }

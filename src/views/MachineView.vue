@@ -6,7 +6,7 @@ import LoadingBlock from '../components/LoadingBlock.vue'
 import StatusPill from '../components/StatusPill.vue'
 import Icon from '../components/Icon.vue'
 import { activeDate } from '../composables/useApp'
-import { api, errText, shortAcct } from '../api'
+import { api, errText, platformKey, shortAcct } from '../api'
 import type { MachinePayload, MachineRow, MachineState } from '../types'
 
 const loading = ref(true)
@@ -161,7 +161,7 @@ watch(activeDate, () => {
             <div v-for="(r, i) in instances" :key="i" class="machine-instance">
               <div class="machine-instance__top">
                 <b>{{ r.slot }}</b>
-                <span class="plat-badge" :class="r.platform === '快手' ? 'ks' : r.platform === '公众号' ? 'gzh' : 'tt'">{{ r.platform }}</span>
+                <span class="plat-badge" :class="platformKey(r.platform)">{{ r.platform }}</span>
                 <span class="machine-instance__acct">{{ shortAcct(r.account) }}</span>
                 <StatusPill :label="r.state_label" :tone="r.tone" />
               </div>

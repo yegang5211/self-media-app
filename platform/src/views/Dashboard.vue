@@ -155,6 +155,156 @@
       </el-card>
     </div>
 
+    <!-- 数据分析·历史洞察（COO 2026-12-20 08:55）：数据来自数据分析部门 JSON，页面只读展示、不调模型不现算 -->
+    <el-card v-if="ins" shadow="never" class="ins-card">
+      <div class="ins-hd">
+        <span class="ins-title">数据分析·历史洞察</span>
+        <template v-if="ins.exists && ins.data">
+          <span class="ins-meta">数据日期 {{ ins.data.date || ins.data_date || '读不到' }}</span>
+          <span class="ins-meta">生成时刻 {{ ins.data.generated_at || '读不到' }}</span>
+          <span class="ins-meta">读数时刻 {{ ins.read_at || ins.source?.read_at || '读不到' }}</span>
+          <span class="ins-src" :title="ins.source?.path">源 {{ ins.source?.path || '读不到' }}</span>
+        </template>
+        <template v-else>
+          <span class="ins-meta">数据日期 {{ ins.date || '读不到' }}｜读数时刻 {{ ins.read_at || ins.source?.read_at || '读不到' }}</span>
+        </template>
+      </div>
+
+      <div v-if="ins.ok && !ins.exists" class="ins-empty">今日分析未生成</div>
+      <el-alert v-else-if="!ins.ok" :title="(ins.message || '读不到') + '（' + (ins.error || '分析文件读不到') + '）'" type="warning" :closable="false" show-icon class="ins-alert" />
+      <div v-else-if="!ins.data" class="ins-empty">今日分析未生成</div>
+      <template v-else>
+        <!-- ① 顶部核心数字 -->
+        <div class="ins-sec-label">核心数字 <span class="ins-sub">（昨日 vs 前 7 日中位；读不到写「读不到」，不写 0）</span></div>
+        <div class="ins-grid">
+          <div v-for="s in summaryYesterday" :key="s.platform" class="ins-metric">
+            <div class="ins-metric-hd"><span>{{ s.platform }}</span><span class="ins-readat">读数 {{ s.read_at || '读不到' }}</span></div>
+            <div class="ins-metric-rows">
+              <span>展现 <b>{{ valOrUnreadable(s.impressions) }}</b></span>
+              <span>阅读 <b>{{ valOrUnreadable(s.reads) }}</b></span>
+              <span v-if="s.plays !== null && s.plays !== undefined">播放 <b>{{ valOrUnreadable(s.plays) }}</b></span>
+            </div>
+            <div class="ins-metric-sub">
+              前 7 日中位（阅读）<b>{{ valOrUnreadable(s.prev7d_median_reads) }}</b>
+              ｜环比 <span v-if="s.delta_note" class="ins-delta-note">{{ s.delta_note }}</span><b v-else :class="deltaClass(s.delta_pct)">{{ fmtPct(s.delta_pct) }}</b>
+            </div>
+            <div v-if="s.basis" class="ins-basis" :title="s.basis">{{ s.basis }}</div>
+          </div>
+          <div v-if="!summaryYesterday.length" class="ins-empty-inline">核心数字读不到（summary.yesterday 为空）</div>
+        </div>
+        <div class="ins-followers">
+          <span class="ins-sub">粉丝：</span>
+          <span v-for="(v, k) in summaryFollowers" :key="k" class="ins-fol">{{ k }} <b>{{ valOrUnreadable(v) }}</b></span>
+          <span v-if="!Object.keys(summaryFollowers).length" class="ins-fol">读不到</span>
+        </div>
+        <div class="ins-followers">
+          <span class="ins-sub">粉丝变化：</span>
+          <template v-if="followersChangeRows.length">
+            <span v-for="r in followersChangeRows" :key="r.k" class="ins-fol">
+              {{ r.k }} {{ valOrUnreadable(r.prev) }} → {{ valOrUnreadable(r.now) }}（<b :class="deltaClass(r.change)">{{ r.change === null || r.change === undefined ? '读不到' : (r.change > 0 ? '+' : '') + Number(r.change).toLocaleString() }}</b>）
+            </span>
+          </template>
+          <span v-else class="ins-fol">读不到</span>
+        </div>
+
+        <!-- ② 异动提示（最多 3 条，带依据） -->
+        <div class="ins-sec-label">异动提示 <span class="ins-sub">（最多 3 条，带依据）</span></div>
+        <div v-if="topAlerts.length" class="ins-alerts">
+          <div v-for="(a, i) in topAlerts" :key="i" class="ins-alert-row" :class="a.level === 'high' ? 'high' : 'mid'">
+            <el-tag size="small" :type="a.level === 'high' ? 'danger' : 'warning'" effect="dark">{{ a.level === 'high' ? '高' : '中' }}</el-tag>
+            <div class="ins-alert-body">
+              <div class="ins-alert-what">{{ a.what || '读不到' }}</div>
+              <div class="ins-alert-ev"><b>依据：</b>{{ a.evidence || '读不到' }}</div>
+              <div v-if="a.suggestion" class="ins-alert-sug"><b>单条建议：</b>{{ a.suggestion }}</div>
+            </div>
+          </div>
+        </div>
+        <div v-else class="ins-empty-inline">无异常提示</div>
+
+        <!-- ③ 近 7 天逐篇表 -->
+        <div class="ins-sec-label">近 7 天逐篇表 <span class="ins-sub">（{{ recentRangeText }}；共 {{ recentArticles.length }} 篇）</span></div>
+        <div class="ins-table-wrap">
+          <el-table :data="recentArticles" size="small" border empty-text="暂无文章数据（articles=[]）" style="width: 100%">
+            <el-table-column prop="date" label="日期" width="95" />
+            <el-table-column label="平台·账号" width="128" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.platform }}·{{ row.account }}</template>
+            </el-table-column>
+            <el-table-column prop="title" label="标题" min-width="250" show-overflow-tooltip />
+            <el-table-column prop="published_at" label="发布时间" width="155" />
+            <el-table-column label="展现" width="82" align="right">
+              <template #default="{ row }">{{ valOrUnreadable(row.metrics?.impressions) }}</template>
+            </el-table-column>
+            <el-table-column label="阅读" width="82" align="right">
+              <template #default="{ row }">{{ valOrUnreadable(row.metrics?.reads) }}</template>
+            </el-table-column>
+            <el-table-column label="播放" width="82" align="right">
+              <template #default="{ row }">{{ valOrUnreadable(row.metrics?.plays) }}</template>
+            </el-table-column>
+            <el-table-column label="点击率" width="88" align="right">
+              <template #default="{ row }">{{ pctOrUnreadable(row.metrics?.ctr) }}</template>
+            </el-table-column>
+            <el-table-column label="点赞" width="78" align="right">
+              <template #default="{ row }">{{ valOrUnreadable(row.metrics?.likes) }}</template>
+            </el-table-column>
+            <el-table-column label="评论" width="78" align="right">
+              <template #default="{ row }">{{ valOrUnreadable(row.metrics?.comments) }}</template>
+            </el-table-column>
+            <el-table-column label="分类" width="105" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.topic_class || '读不到' }}</template>
+            </el-table-column>
+            <el-table-column label="是否终值" width="96">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.metrics?.is_final ? 'success' : 'info'" effect="plain">{{ row.metrics?.is_final === true ? '终值' : row.metrics?.is_final === false ? '未终值' : '读不到' }}</el-tag>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+
+        <!-- ④ 规律发现（事实；维度对比 + n，n<5 标样本不足） -->
+        <div class="ins-sec-label">规律发现 <span class="ins-sub">（事实；维度对比，样本数 n，n&lt;5 标「样本不足」）</span></div>
+        <div v-if="patterns.length" class="ins-table-wrap">
+          <el-table :data="patterns" size="small" border style="width: 100%">
+            <el-table-column prop="factor" label="维度" min-width="170" show-overflow-tooltip />
+            <el-table-column prop="group" label="分组" width="120" show-overflow-tooltip />
+            <el-table-column prop="n" label="样本数 n" width="86" align="right" />
+            <el-table-column label="中位展现" width="105" align="right">
+              <template #default="{ row }">{{ valOrUnreadable(row.median_impressions) }}</template>
+            </el-table-column>
+            <el-table-column label="中位阅读" width="105" align="right">
+              <template #default="{ row }">{{ valOrUnreadable(row.median_reads) }}</template>
+            </el-table-column>
+            <el-table-column label="中位点击率" width="105" align="right">
+              <template #default="{ row }">{{ pctOrUnreadable(row.median_ctr) }}</template>
+            </el-table-column>
+            <el-table-column label="备注" min-width="160" show-overflow-tooltip>
+              <template #default="{ row }">
+                <el-tag v-if="row.n < 5 || /样本不足/.test(row.note || '')" size="small" type="warning">样本不足</el-tag>
+                <span class="ins-note">{{ row.note || (row.n < 5 ? '样本不足，仅观察' : '') }}</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+        <div v-else class="ins-empty-inline">暂无规律发现</div>
+
+        <!-- ⑤ 修改建议（建议区，不是事实；≤3 条） -->
+        <div class="ins-sug-block">
+          <div class="ins-sec-label">修改建议（建议，不是事实） <span class="ins-sub">（≤3 条；原文由数据分析部门产出）</span></div>
+          <ol v-if="suggestions.length" class="ins-sug-list">
+            <li v-for="(s, i) in suggestions" :key="i">{{ s }}</li>
+          </ol>
+          <div v-else class="ins-empty-inline">暂无修改建议</div>
+        </div>
+
+        <div class="ins-unreadable">
+          <span class="ins-sub">读不到／未纳入：</span>
+          <template v-if="unreadable.length">
+            <ul><li v-for="(u, i) in unreadable" :key="i">{{ u }}</li></ul>
+          </template>
+          <span v-else>无</span>
+        </div>
+      </template>
+    </el-card>
+
     <div class="grid">
       <el-card v-for="c in cards" :key="c.id" class="card" :class="c.tone === 'danger' ? 'card-danger' : ''" shadow="hover" @click="open(c)">
         <div class="label">{{ c.label }}</div>
@@ -177,7 +327,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch, nextTick } from 'vue'
+import { computed, onMounted, ref, watch, nextTick } from 'vue'
 import { api } from '../api'
 import * as echarts from 'echarts'
 import SourceDrawer from '../components/SourceDrawer.vue'
@@ -188,6 +338,7 @@ const err = ref('')
 const cards = ref<any[]>([])
 const rel = ref<any>(null)
 const acts = ref<any>(null)
+const ins = ref<any>(null)
 const drawer = ref(false)
 const drawerTitle = ref('')
 const drawerPayload = ref<any>(null)
@@ -215,8 +366,64 @@ function openAct(r: any) {
   }
   drawer.value = true
 }
+// 数据分析·历史洞察：只展示 API 原样返回的文件内容，不在 web 现算指标；null 写「读不到」不写 0。
+const insData = computed<any>(() => (ins.value && ins.value.ok && ins.value.exists && ins.value.data) ? ins.value.data : null)
+const summaryYesterday = computed<any[]>(() => Array.isArray(insData.value?.summary?.yesterday) ? insData.value.summary.yesterday : [])
+const summaryFollowers = computed<Record<string, any>>(() => (insData.value?.summary?.followers && typeof insData.value.summary.followers === 'object') ? insData.value.summary.followers : {})
+const followersChangeRows = computed<any[]>(() => {
+  const fc = insData.value?.summary?.followers_change
+  if (!fc || typeof fc !== 'object') return []
+  return Object.entries(fc).map(([k, v]: any) => ({
+    k, prev: v?.prev ?? null, now: v?.now ?? null, change: v?.change ?? null,
+  }))
+})
+const alerts = computed<any[]>(() => Array.isArray(insData.value?.alerts) ? insData.value.alerts : [])
+const topAlerts = computed<any[]>(() => alerts.value.slice(0, 3))
+const patterns = computed<any[]>(() => Array.isArray(insData.value?.patterns) ? insData.value.patterns : [])
+const suggestions = computed<string[]>(() => Array.isArray(insData.value?.suggestions)
+  ? insData.value.suggestions.slice(0, 3).map((x: any) => typeof x === 'string' ? x : (x?.text || x?.suggestion || String(x)))
+  : [])
+const unreadable = computed<string[]>(() => Array.isArray(insData.value?.unreadable) ? insData.value.unreadable : [])
+function shiftDay(date: string, n: number): string {
+  const d = new Date(date + 'T00:00:00Z')
+  d.setUTCDate(d.getUTCDate() + n)
+  return d.toISOString().slice(0, 10)
+}
+const recentWindow = computed<{ from: string, to: string } | null>(() => {
+  const base = insData.value?.date || ins.value?.data_date || ins.value?.date
+  if (!base || !/^\d{4}-\d{2}-\d{2}$/.test(base)) return null
+  return { from: shiftDay(base, -7), to: shiftDay(base, -1) }
+})
+const recentArticles = computed<any[]>(() => {
+  const all = Array.isArray(insData.value?.articles) ? insData.value.articles : []
+  const w = recentWindow.value
+  if (!w) return all
+  return all.filter((a: any) => a && a.date && a.date >= w.from && a.date <= w.to)
+})
+const recentRangeText = computed<string>(() => recentWindow.value ? `${recentWindow.value.from}～${recentWindow.value.to}` : '文件内全部')
+function valOrUnreadable(v: any): string {
+  if (v === null || v === undefined) return '读不到'
+  if (typeof v === 'number') return Number.isFinite(v) ? v.toLocaleString() : '读不到'
+  return String(v)
+}
+function pctOrUnreadable(v: any): string {
+  if (v === null || v === undefined) return '读不到'
+  const n = Number(v)
+  return Number.isFinite(n) ? n.toFixed(1) + '%' : '读不到'
+}
+function fmtPct(v: any): string {
+  if (v === null || v === undefined) return '读不到'
+  const n = Number(v)
+  return Number.isFinite(n) ? (n > 0 ? '+' : '') + n.toFixed(1) + '%' : '读不到'
+}
+function deltaClass(v: any): string {
+  if (v === null || v === undefined) return ''
+  const n = Number(v)
+  if (!Number.isFinite(n) || n === 0) return ''
+  return n < 0 ? 'down' : 'up'
+}
 function openLink(u?: string | null) { if (u) window.open(u, '_blank') }
-function shortAcct(a: string) { return String(a || '').replace(/^头条·|^快手·|^公众号·/, '').slice(0, 18) }
+function shortAcct(a: string) { return String(a || '').replace(/^(头条|快手|公众号|抖音|小红书)·/, '').slice(0, 18) }
 // 颜色只由状态标签承担（COO 2026-12-08 10:5x：行底色不参与语义，红一片会看不清哪条真出事）
 function focusBlocker(b: any) {
   const row = (rel.value?.rows || []).find((r: any) => r.slot === b.row_slot && r.platform === b.platform)
@@ -248,6 +455,12 @@ async function load() {
     cards.value = d.cards
     rel.value = d.release || null
     try { acts.value = await api<any>(`/api/today-actions?date=${props.date}`) } catch { acts.value = null }
+    try {
+      const q = props.date ? `?date=${encodeURIComponent(props.date)}` : ''
+      ins.value = await api<any>(`/api/history-insights${q}`)
+    } catch (e: any) {
+      ins.value = { ok: false, exists: true, message: '读不到', error: String(e.message || e) }
+    }
     await nextTick()
     renderChart(d.cards)
   } catch (e: any) { err.value = String(e.message || e) } finally { loading.value = false }
@@ -363,4 +576,46 @@ watch(() => props.date, load)
 .act-adv { flex-basis: 100%; font-size: 12px; color: #8a6d3b; background: #fdf6ec;
   border-left: 3px solid #e6a23c; padding: 2px 6px; margin-top: 3px; }
 .rescue-line { margin-top: 4px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+/* 数据分析·历史洞察（COO 2026-12-20 08:55）：事实区与建议区分开；手机端单列 */
+.ins-card { margin-bottom: 14px; border-left: 4px solid #67c23a; }
+.ins-hd { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.ins-title { font-weight: 700; font-size: 15px; }
+.ins-meta { color: #606266; font-size: 12px; }
+.ins-src { color: #909399; font-size: 12px; margin-left: auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ins-empty { color: #909399; padding: 10px 2px; }
+.ins-alert { margin: 6px 0; }
+.ins-sec-label { font-weight: 600; margin: 12px 0 6px; font-size: 13px; }
+.ins-sub { color: #909399; font-weight: 400; font-size: 12px; }
+.ins-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.ins-metric { border: 1px solid #ebeef5; border-radius: 6px; padding: 8px 10px; background: #fafafa; }
+.ins-metric-hd { font-weight: 600; display: flex; justify-content: space-between; gap: 8px; }
+.ins-readat { color: #909399; font-size: 11px; font-weight: 400; }
+.ins-metric-rows { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0; font-size: 13px; }
+.ins-metric-sub { font-size: 12px; color: #606266; }
+.ins-delta-note { color: #909399; }
+.ins-basis { font-size: 11px; color: #909399; margin-top: 4px; line-height: 1.4; }
+.ins-grid .up, .ins-followers .up { color: #67c23a; }
+.ins-grid .down, .ins-followers .down { color: #f56c6c; }
+.ins-followers { margin-top: 8px; font-size: 12px; display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+.ins-fol { color: #606266; }
+.ins-alerts { display: flex; flex-direction: column; gap: 8px; }
+.ins-alert-row { display: flex; gap: 8px; padding: 8px; border-radius: 6px; background: #fdf6ec; border-left: 3px solid #e6a23c; }
+.ins-alert-row.high { background: #fef0f0; border-left-color: #f56c6c; }
+.ins-alert-body { min-width: 0; flex: 1; }
+.ins-alert-what { font-size: 13px; font-weight: 600; }
+.ins-alert-ev, .ins-alert-sug { font-size: 12px; color: #606266; margin-top: 3px; word-break: break-word; }
+.ins-table-wrap { overflow-x: auto; }
+.ins-empty-inline { color: #909399; font-size: 12px; padding: 4px 0; }
+.ins-note { font-size: 12px; color: #909399; margin-left: 4px; }
+.ins-sug-block { margin-top: 12px; padding: 8px 10px; background: #fdf6ec; border-left: 3px solid #e6a23c; border-radius: 4px; }
+.ins-sug-block .ins-sec-label { margin-top: 0; }
+.ins-sug-list { margin: 0; padding-left: 20px; font-size: 13px; color: #5c4a1e; line-height: 1.7; }
+.ins-unreadable { margin-top: 10px; font-size: 12px; color: #909399; }
+.ins-unreadable ul { margin: 4px 0 0; padding-left: 18px; }
+@media (max-width: 640px) {
+  .ins-grid { grid-template-columns: 1fr; }
+  .ins-src { white-space: normal; }
+  .ins-hd { gap: 6px; }
+}
 </style>

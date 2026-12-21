@@ -135,8 +135,17 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (pageReady && webView != null) {
-            webView.postDelayed(() -> triggerWebUpdateCheck(false), 600);
+            webView.postDelayed(this::triggerWebResumeTasks, 600);
         }
+    }
+
+    private void triggerWebResumeTasks() {
+        if (webView == null) {
+            return;
+        }
+        webView.evaluateJavascript(
+                "(function(){ if (window.__smRefreshIfDue) window.__smRefreshIfDue(); if (window.__smCheckUpdate) window.__smCheckUpdate(false); return 'ok'; })()",
+                null);
     }
 
     private void triggerWebUpdateCheck(boolean manual) {

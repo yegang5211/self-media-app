@@ -125,7 +125,7 @@ watch(activeDate, () => {
 
       <div class="card rule-card">
         <span class="rule-ic"><Icon name="info" :size="16" /></span>
-        <p>各平台爆款长在不同地方：头条稿只对标头条爆款、快手稿只对标快手爆款、公众号稿只对标公众号爆款。没落盘的平台不拿别的平台顶替。</p>
+        <p>各平台爆款长在不同地方：头条、快手、公众号、抖音、小红书各自只对标本平台爆款。没落盘的平台不拿别的平台顶替。</p>
       </div>
 
       <div v-if="missing" class="alert-box amber">

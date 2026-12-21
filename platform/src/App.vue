@@ -4,6 +4,7 @@
       <div class="brand">自媒体运营平台 <span class="ver">v{{ APP_VERSION }}</span><span class="tag">只读</span></div>
       <div class="nav">
         <router-link to="/">数据大盘</router-link>
+        <router-link to="/traffic">流量分析</router-link>
         <router-link to="/orders">发布清单</router-link>
         <router-link to="/plan">排期</router-link>
         <router-link to="/machine">状态机</router-link>

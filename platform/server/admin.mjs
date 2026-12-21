@@ -2,6 +2,7 @@
 // 9 个模块：备稿 / 发布节奏 / 平台 / 账号 / 巡检 / 体检 / 保活 / 钱 / 数据分析
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   ROOT, src, readJson, readText, listDir, readOrders, readReadings,
   readSchedule, readMoney, readDoneWatch, readG29, stats,
@@ -328,6 +329,31 @@ function matchLaneAccount(row, accounts) {
   return hit || null
 }
 
+// 登录态（只读盘上状态，不开浏览器、不请求平台）：头条／公众号／快手取 平台登录/status.json；
+// 抖音／小红书取 运营指挥部/state/platform-truth-{dy,xhs}.json（platform-truth.py 每 10 分钟实读刷新）。
+// fail-closed：只有 http_ok=true 且 accounts 非空且全 ok 才算「在线」；有账号 fail 算「掉线」；
+// http_ok=false／缺 accounts／缺 http_ok 一律「读不到」，不把读不到写成在线。
+const TRUTH_LOGIN_CODES = [[/抖音/, 'dy'], [/小红书/, 'xhs']]
+const truthStateDir = () => process.env.SMP_TRUTH_STATE_DIR || '运营指挥部/state'
+
+function classifyTruthLogin(d) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return null
+  const ts = String(d.checked_at || '')
+  const suffix = ts ? `（${ts}）` : ''
+  const accs = d.accounts && typeof d.accounts === 'object' && !Array.isArray(d.accounts) ? Object.values(d.accounts) : []
+  if (d.http_ok === true && accs.length && accs.every(v => v === 'ok')) return { state: '在线', ts, text: `在线${suffix}` }
+  if (d.http_ok === true && accs.length) return { state: '掉线', ts, text: `掉线${suffix}` }
+  return { state: '读不到', ts, text: `读不到${suffix}` }
+}
+
+function truthLoginState(platform) {
+  const hit = TRUTH_LOGIN_CODES.find(([re]) => re.test(String(platform || '')))
+  if (!hit) return null
+  const r = readJson(`${truthStateDir()}/platform-truth-${hit[1]}.json`)
+  if (!r.ok) return null
+  return classifyTruthLogin(r.data)
+}
+
 function buildAccounts(date) {
   const a = parseAccounts()
   const st = readJson('运营指挥部/平台登录/status.json')
@@ -338,17 +364,21 @@ function buildAccounts(date) {
     let ls = '—'
     const key = /头条/.test(r.platform) ? 'toutiao' : (/公众号/.test(r.platform) ? 'gzh' : (/快手/.test(r.platform) ? 'kuaishou' : ''))
     if (key && login[key]) ls = login[key].loggedIn ? `在线（${login[key].ts || ''}）` : '掉线'
+    else {
+      const t = truthLoginState(r.platform)
+      if (t) ls = t.text
+    }
     const acc = laneOk ? matchLaneAccount(r, lane.accounts) : null
     const bio = acc && acc.bio && acc.bio !== '—' ? acc.bio : '待接'
     return [r.platform, r.name, bio, r.use.slice(0, 18), r.login, r.verify || '—', r.phone || '—', ls]
   })
   return {
     title: '账号管理',
-    subtitle: `${a.rows.length} 个号｜登录态取 status.json｜赛道文件读于 ${lane.read_at}`,
+    subtitle: `${a.rows.length} 个号｜登录态：头条／公众号／快手取 status.json，抖音／小红书取 platform-truth 实读｜赛道文件读于 ${lane.read_at}`,
     kpis: [{ label: '账号', value: String(a.rows.length) }],
     cols: ['平台', '账号', '赛道／简介', '用途', '登录方式', '最后验证', '手机号', '登录态'],
     rows,
-    note: `源：accounts.md ＋ 运营指挥部/平台登录/status.json ＋ 运营指挥部/账号赛道.json（读于 ${lane.read_at}）。赛道／简介按「平台＋account」匹配，匹配不到写「待接」。手机号取 accounts.md 末列（老板 12-17 15:15 指定）。`,
+    note: `源：accounts.md ＋ 运营指挥部/平台登录/status.json（头条/公众号/快手）＋ 运营指挥部/state/platform-truth-{dy,xhs}.json（抖音/小红书，只读盘上实读，不开浏览器；读失败写「读不到」不算在线）＋ 运营指挥部/账号赛道.json（读于 ${lane.read_at}）。赛道／简介按「平台＋account」匹配，匹配不到写「待接」。手机号取 accounts.md 末列（老板 12-17 15:15 指定）。`,
     lane,
   }
 }
@@ -380,7 +410,11 @@ function buildCheckup(date) {
   const rows = a.rows.map(r => {
     const key = /头条/.test(r.platform) ? 'toutiao' : (/公众号/.test(r.platform) ? 'gzh' : (/快手/.test(r.platform) ? 'kuaishou' : ''))
     const p = st.ok ? (st.data.platforms || {})[key] : null
-    const ok = p && p.loggedIn ? '在线' : (p ? '掉线' : '待接')
+    let ok = p && p.loggedIn ? '在线' : (p ? '掉线' : '待接')
+    if (!p) {
+      const t = truthLoginState(r.platform)
+      if (t) ok = t.state
+    }
     return [r.name, ok, r.use.slice(0, 16), '待接（权益需平台读）', '待接（无粉丝通路）']
   })
   return {
@@ -494,4 +528,60 @@ export function buildAdmin(mod, date) {
     case 'data': return buildData(date)
     default: return { title: '后台管理', subtitle: '未知模块', kpis: [], cols: [], rows: [], note: '' }
   }
+}
+
+// --selftest：登录态列自检（只读盘上状态；用临时目录喂正负样本，不碰生产 state、不启监听、不请求平台）。
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv.includes('--selftest')) {
+  const fails = []
+  const eq = (name, got, want) => { if (got !== want) fails.push(`${name}：应为 ${want}，实得 ${got}`) }
+  const c1 = classifyTruthLogin({ http_ok: true, checked_at: '2026-12-18 08:10:10', accounts: { hankal: 'ok' } })
+  eq('正例 http_ok=true+accounts ok → 在线（时刻）', c1 && c1.text, '在线（2026-12-18 08:10:10）')
+  const c2 = classifyTruthLogin({ http_ok: false, checked_at: '2026-12-18 08:10:10', accounts: { hankal: 'fail' } })
+  eq('负例 http_ok=false → 读不到', c2 && c2.text, '读不到（2026-12-18 08:10:10）')
+  const c3 = classifyTruthLogin({ http_ok: true, checked_at: '2026-12-18 08:10:10', accounts: { hankal: 'fail' } })
+  eq('负例 accounts=fail → 掉线', c3 && c3.text, '掉线（2026-12-18 08:10:10）')
+  const c4 = classifyTruthLogin({ http_ok: true, checked_at: '2026-12-18 08:10:10' })
+  eq('负例 缺 accounts → 读不到', c4 && c4.text, '读不到（2026-12-18 08:10:10）')
+  const c5 = classifyTruthLogin({ accounts: { hankal: 'ok' } })
+  eq('负例 缺 http_ok → 读不到', c5 && c5.text, '读不到')
+  eq('负例 空对象 → 读不到', classifyTruthLogin({}) && classifyTruthLogin({}).state, '读不到')
+
+  const tmp = fs.mkdtempSync('/tmp/admin-selftest-')
+  const oldDir = process.env.SMP_TRUTH_STATE_DIR
+  try {
+    const okState = (ts, acc) => JSON.stringify({ checked_at: ts, http_ok: true, accounts: { [acc]: 'ok' } })
+    fs.writeFileSync(path.join(tmp, 'platform-truth-dy.json'), okState('2026-12-18 08:10:10', 'hankal'))
+    fs.writeFileSync(path.join(tmp, 'platform-truth-xhs.json'), okState('2026-12-18 08:10:09', 'xiaohongshu'))
+    process.env.SMP_TRUTH_STATE_DIR = tmp
+    const acc = buildAdmin('accounts', '2026-12-18')
+    const rowOf = p => acc.rows.find(r => r[0] === p)
+    eq('账号管理 抖音 登录态', rowOf('抖音') && rowOf('抖音')[7], '在线（2026-12-18 08:10:10）')
+    eq('账号管理 小红书 登录态', rowOf('小红书') && rowOf('小红书')[7], '在线（2026-12-18 08:10:09）')
+    for (const p of ['头条', '公众号', '快手']) {
+      const v = rowOf(p) && rowOf(p)[7]
+      if (!/^在线（.+）$/.test(String(v))) fails.push(`账号管理「${p}」登录态回归：${v}`)
+    }
+    const ck = buildAdmin('checkup', '2026-12-18')
+    const ckRow = kw => ck.rows.find(r => String(r[0]).includes(kw))
+    eq('账号体检 抖音 登录态', ckRow('抖音号') && ckRow('抖音号')[1], '在线')
+    eq('账号体检 小红书 登录态', ckRow('婚恋账本') && ckRow('婚恋账本')[1], '在线')
+
+    // 负例：抖音读失败（http_ok=false）时不能显示在线；小红书状态文件缺 → —（不冒充在线）
+    fs.writeFileSync(path.join(tmp, 'platform-truth-dy.json'), JSON.stringify({ checked_at: '2026-12-18 08:20:00', http_ok: false, accounts: { hankal: 'fail' } }))
+    fs.rmSync(path.join(tmp, 'platform-truth-xhs.json'))
+    const acc2 = buildAdmin('accounts', '2026-12-18')
+    const rowOf2 = p => acc2.rows.find(r => r[0] === p)
+    eq('负例 抖音读失败 → 读不到（时刻）', rowOf2('抖音') && rowOf2('抖音')[7], '读不到（2026-12-18 08:20:00）')
+    eq('负例 小红书状态文件缺 → —', rowOf2('小红书') && rowOf2('小红书')[7], '—')
+    const ck2 = buildAdmin('checkup', '2026-12-18')
+    const ckRow2 = kw => ck2.rows.find(r => String(r[0]).includes(kw))
+    eq('负例 账号体检 抖音读失败 → 读不到', ckRow2('抖音号') && ckRow2('抖音号')[1], '读不到')
+  } finally {
+    if (oldDir === undefined) delete process.env.SMP_TRUTH_STATE_DIR
+    else process.env.SMP_TRUTH_STATE_DIR = oldDir
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+  if (fails.length) { console.error('SELFTEST FAIL：' + fails.join('；')); process.exit(1) }
+  console.log('SELFTEST PASS：账号管理/体检 抖音·小红书登录态走 platform-truth 实读（在线（时刻））；正例 2＋负例 7（http_ok=false/accounts fail/缺 accounts/缺 http_ok/空对象/读失败/文件缺）全过')
+  process.exit(0)
 }

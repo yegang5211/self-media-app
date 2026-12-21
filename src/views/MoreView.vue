@@ -12,6 +12,7 @@ const healthErr = ref('')
 const refreshing = ref(false)
 
 const contentMenu = [
+  { to: '/traffic', icon: 'trending-up', label: '流量分析', desc: '流量目标、14 天趋势与爆款分析' },
   { to: '/more/topics', icon: 'hash', label: '选题池', desc: '各平台爆款与热点池' },
   { to: '/more/machine', icon: 'workflow', label: '稿件状态机', desc: '状态定义与当日实例' },
   { to: '/more/crons', icon: 'clock', label: '定时任务', desc: '发布相关 cron 运行结果' },

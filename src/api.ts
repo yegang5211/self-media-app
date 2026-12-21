@@ -111,11 +111,13 @@ export function shortDateTime(s: unknown, sameDate?: string): string {
 
 export function shortAcct(account: unknown): string {
   const a = String(account || '')
-  return a.replace(/^(头条|快手|公众号)·/, '')
+  return a.replace(/^(头条|快手|公众号|抖音|小红书)·/, '')
 }
 
 export function platformKey(platform: unknown): string {
   const p = String(platform || '')
+  if (/抖音/.test(p)) return 'dy'
+  if (/小红书/.test(p)) return 'xhs'
   if (/头条/.test(p)) return 'tt'
   if (/快手/.test(p)) return 'ks'
   if (/公众号/.test(p)) return 'gzh'

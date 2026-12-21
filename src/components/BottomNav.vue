@@ -5,6 +5,7 @@ import Icon from './Icon.vue'
 const route = useRoute()
 const tabs = [
   { to: '/', label: '首页', icon: 'home', test: (p: string) => p === '/' },
+  { to: '/traffic', label: '流量', icon: 'trending-up', test: (p: string) => p.startsWith('/traffic') },
   { to: '/release', label: '发布', icon: 'send', test: (p: string) => p.startsWith('/release') },
   { to: '/plan', label: '排期', icon: 'calendar', test: (p: string) => p.startsWith('/plan') },
   { to: '/comments', label: '互动', icon: 'chat', test: (p: string) => p.startsWith('/comments') },

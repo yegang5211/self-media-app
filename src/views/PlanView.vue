@@ -6,7 +6,7 @@ import RowDetailSheet from '../components/RowDetailSheet.vue'
 import StatusPill from '../components/StatusPill.vue'
 import Icon from '../components/Icon.vue'
 import { activeDate, shiftDate } from '../composables/useApp'
-import { api, errText, prettyDate, shortAcct, shortDateTime } from '../api'
+import { api, errText, platformKey, prettyDate, shortAcct, shortDateTime } from '../api'
 import type { ReleasePayload, ReleaseRow, SchedulePayload, ScheduleRow } from '../types'
 
 interface FutureDay {
@@ -68,7 +68,9 @@ function openRow(r: ReleaseRow) {
 
 function inferPlatform(account?: string): string {
   const a = String(account || '')
-  if (/^(ks|kuaishou)$/i.test(a) || /快手/.test(a)) return '快手'
+  if (/^(xhs|xiaohongshu)/i.test(a) || /小红书/.test(a)) return '小红书'
+  if (/^(dy|douyin)/i.test(a) || /抖音/.test(a)) return '抖音'
+  if (/^(ks|kuaishou)/i.test(a) || /快手/.test(a)) return '快手'
   if (/公众号|gzh/i.test(a)) return '公众号'
   if (/hank|头条/i.test(a)) return '头条'
   return ''
@@ -195,7 +197,7 @@ watch(activeDate, () => {
           >
             <div class="plan-row__time">
               <b>{{ r.slot }}</b>
-              <span class="plat-badge" :class="r.platform === '快手' ? 'ks' : r.platform === '公众号' ? 'gzh' : 'tt'">{{ r.platform }}</span>
+              <span class="plat-badge" :class="platformKey(r.platform)">{{ r.platform }}</span>
             </div>
             <div class="plan-row__main">
               <div class="plan-row__title">{{ r.title || '（无标题）' }}</div>

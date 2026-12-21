@@ -8,9 +8,9 @@ import {
   ROOT, src, readJson, readOrders, readReadings, readSchedule, readG29,
   readDoneWatch, readTruth, readMoney, readResources,
   readAccountFacts, readMoneySnapshot, readKsStats, readTodayList,
-  readComments, readCommentsHistory, readAltAccounts,
+  readComments, readCommentsHistory, readCommentOutbox, readAltAccounts,
   readCrons, readTemplates, writeTemplates, readTopics, readBuildFails, readTtAutopubLog,
-  availableDates, stats,
+  readHistoryInsights, readTrafficAnalysis, availableDates, stats,
 } from './sources.mjs'
 import { derive, STATES, GRACE_MIN } from './machine.mjs'
 import { buildRetryBoard, RETRY_WINDOW_MIN, MIN_GAP_MIN, MAX_ATTEMPTS, STEP_MIN } from './retry.mjs'
@@ -35,14 +35,43 @@ const PLATFORM_LINKS = (() => {
 const fillLink = (tpl, vars = {}) => String(tpl || '').replace(/\{(\w+)\}/g, (_, k) => (
   vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : ''
 ))
+// 小红书 HOLD（INC-2026-12-19-01）：HOLD 文件在时小红书台次按「停排」处理，
+// 与 slot-publish-gate.py／truth-gate.py 同口径：不计台次、不读平台、不判一致/未发。
+const xhsHoldActive = () => {
+  try { return fs.readFileSync(path.join(ROOT, '运营指挥部', 'state', 'xhs-HOLD'), 'utf8').trim().length > 0 } catch { return false }
+}
 
 const PLAT = (account = '', fallback = '') => {
   const s = String(account)
-  if (/^(ks|kuaishou)$/i.test(s)) return '快手'
-  if (/快手/.test(s)) return '快手'
+  if (/^(xhs|xiaohongshu)([-_.]|$)/i.test(s) || /小红书/.test(s)) return '小红书'
+  if (/^(dy|douyin)([-_.]|$)/i.test(s) || /抖音/.test(s)) return '抖音'
+  if (/^(ks|kuaishou)([-_.]|$)/i.test(s) || /快手/.test(s)) return '快手'
   if (/公众号|gzh/i.test(s)) return '公众号'
   if (/头条|hank/i.test(s)) return '头条'
   return fallback || '其他'
+}
+// 平台分组名（COO 2026-12-18 05:1x）：按实际 platform 名分组。认得的归一成标准中文名，
+// 认不出的**保留原名**——不许三选一兜底成「头条」（旧写法把小红书 10:00/10:30 并进头条，
+// 首页 line 成了「头条 9」，看不到小红书和抖音）。
+const PLATFORM_GROUP_RE = [
+  [/^(tt|toutiao)$|头条|hank/i, '头条'],
+  [/^(ks|kuaishou)$|快手/i, '快手'],
+  [/^(gzh|weixin|wechat)$|公众号/i, '公众号'],
+  [/^(xhs|xiaohongshu)$|小红书/i, '小红书'],
+  [/^(dy|douyin)$|抖音/i, '抖音'],
+]
+const platformGroup = (name = '') => {
+  const s = String(name == null ? '' : name).trim()
+  for (const [re, label] of PLATFORM_GROUP_RE) if (re.test(s)) return label
+  return s || '其他'
+}
+const groupPlatformCounts = (rows = []) => {
+  const out = {}
+  for (const r of rows) {
+    const k = platformGroup(r && r.platform)
+    out[k] = (out[k] || 0) + 1
+  }
+  return out
 }
 const num = v => (typeof v === 'number' && isFinite(v) ? v : null)
 const readOfRow = r => {
@@ -251,7 +280,7 @@ function buildDashboard(date) {
   const hhmm = t => (t ? String(t).replace('T', ' ').slice(11, 16) : '')
   // 每个指标只看**真有这个字段的平台**：快手没有「展现」口径，就不能让它把合计拖成「不合计」
   const hasField = (r, f) => typeof f(r) === 'number' && isFinite(f(r))
-  const platWith = f => ['头条', '快手', '公众号'].filter(p => rowsOf(p).some(r => hasField(r, f)))
+  const platWith = f => ['头条', '快手', '公众号', '抖音', '小红书'].filter(p => rowsOf(p).some(r => hasField(r, f)))
   const sumOf = (f, exclude) => {
     const ps = platWith(f).filter(p => !exclude.includes(p))
     if (!ps.length) return { v: null, ps, mixed: false }
@@ -270,7 +299,7 @@ function buildDashboard(date) {
   const staleText = (useList ? `头条现读于 ${todayList.at}（${ageMin(todayList.at)} 分钟前，${ttSourcePath}）` : '')
     + (useList && readings.ok ? `｜另有 数据/读数-${date}.json 于 ${(rd[0] && (rd[0].at || rd[0].read_at)) || '—'}（旧一次读，见 detail）` : '')
     + (ksStats.ok ? `｜快手播放读于 ${ksAt}（${ageMin(ksAt)} 分钟前，${ksStats.source?.path || `运营指挥部/state/ks-stats-${date}.json`}）` : '')
-  const plats3 = ['头条', '快手', '公众号']
+  const plats3 = ['头条', '快手', '公众号', '抖音', '小红书']
   const platLine = f => plats3.map(p => {
     const v = agg(rowsOf(p), f)
     const at = hhmm(platAt(p))
@@ -366,7 +395,7 @@ function buildDashboard(date) {
   // 6) 粉丝总数：账号级真值旁挂。daily.csv 的 followers 列口径错（2026-12-08 09:0x COO 判），不再当源
   const fanEntries = Object.entries(facts.ok ? (facts.fans || {}) : {}).filter(([, v]) => typeof v === 'number')
   const fansTotal = fanEntries.reduce((a, [, v]) => a + v, 0)
-  const fansPending = ['公众号', '快手']
+  const fansPending = ['公众号', '快手', '抖音', '小红书']
   cards.push({
     id: 'fans', label: '粉丝总数', icon: 'User',
     value: facts.ok && fanEntries.length ? String(fansTotal) : '待接',
@@ -400,7 +429,7 @@ function buildDashboard(date) {
       { label: '可提现合计', value: cash === null ? '待接' : `${cash.toFixed(2)} 元` },
       { label: 'hankal', value: snap && typeof snap.sum_hankal === 'number' ? `${snap.sum_hankal.toFixed(2)} 元` : '待接' },
       { label: 'hankle', value: snap && typeof snap.sum_hankle === 'number' ? `${snap.sum_hankle.toFixed(2)} 元` : '待接' },
-      { label: '公众号／快手／小红书', value: '平台无显示，记 0（不是读不到）' },
+      { label: '公众号／快手／抖音／小红书', value: '平台无显示，记 0（不是读不到）' },
       { label: '读数时刻', value: snap ? `提现中心实读于 ${snap.at}（${snap.note || ''}）` : '待接' },
       { label: '目标', value: target === null ? '读不到' : `${target} 元（${moneyData.deadline || '截止未写'}）` },
       { label: '缺口', value: gap === null ? '算不出' : `${gap.toFixed(2)} 元` },
@@ -686,6 +715,7 @@ function buildReleaseList(date) {
   const nowMin = hm2min(nowHM)
   const today = todayBJ()
   const ctx = { date, today, now: nowHM, graceMin: 15, g29: g29.items || {}, doneWatch: dw }
+  const xhsHold = xhsHoldActive()
 
   const bySlot = new Map()
   for (const od of o.orders) {
@@ -707,6 +737,7 @@ function buildReleaseList(date) {
     const gi = gid ? (g29.items || {})[gid] : null
     const platform = String(od?.platform || s?.platform || PLAT(od?.account || s?.account || '')).trim()
     const account = String(od?.account || s?.account || '').trim()
+    const held = xhsHold && platformGroup(platform) === '小红书'
     const title = String(od?.title || '').trim() || (od ? '（未写标题）' : '（排期有、放行单无）')
     const manual = String(od?.delivery || '') === 'manual-app' || /老板手机|手贴/.test(String(s?.who || ''))
     const who = String(s?.who || '').replace(/\*\*/g, '') || (manual ? '老板手机点' : (d.state === 'missing' ? '未认领' : ''))
@@ -786,7 +817,7 @@ function buildReleaseList(date) {
       published_at: pub.at || null, gid, box_id: od?.box_id || null,
       // 备箱时刻：只认门控产物里的建箱回执（单里的 built_at，或 build_state.box.built_at），不从 mtime 猜
       box_built_at: od ? (od.built_at || (od.build_state && od.build_state.box && od.build_state.box.built_at) || null) : null,
-      file: od?.__path || null, links, diff, extra: !!extra, superseded,
+      file: od?.__path || null, links, diff, extra: !!extra, superseded, held,
       events: d.events || [],
       g29: gi ? { verdict: gi.verdict, note: gi.note || '', checked_at: gi.checked_at || null } : null,
       sources: [
@@ -921,6 +952,15 @@ function buildReleaseList(date) {
     // COO 2026-12-14 14:0x：已改期行**不套** rescueInfo——这一档今天不用救，挂「可救/不可救/草稿入口/建议」
     // 就是让人去动不该动的。其余行照旧。
     if (row.state !== 'rescheduled') Object.assign(row, rescueInfo(row, undefined, date))
+    // 小红书 HOLD 停排：不计台次、不读平台、不给动作；保留 published_at 等台账事实供人看
+    if (held) {
+      row.state = 'held'
+      row.state_label = 'HOLD 停排'
+      row.tone = 'info'; row.tier = 'gray'
+      row.why = '小红书 HOLD 停排（INC-2026-12-19-01；见 运营指挥部/state/xhs-HOLD）——不计台次、不读平台、不判一致/未发/读不到'
+      row.action = ''; row.clickable = false; row.links = {}
+      row.manual = false; row.overdue_unpublished = false; row.held = true
+    }
     // 任务 5（COO 2026-12-15 12:1x）：每行带 read_at 与新鲜度；放行单源读不到时写「读不到（卡在哪）」
     if (ordersErr && !od) {
       row.state = 'unreadable'
@@ -984,12 +1024,10 @@ function buildReleaseList(date) {
   // COO 2026-12-15 12:3x：被补发单取代的旧单（0610/0640/0710/0600）单列、不计台次——
   // 与 slot-publish-gate「被取代 4」与门判台次 13 同一口径（否则 total 17 ≠ 门判 13）。
   const supersededRows = base.filter(r => !r.untimed && r.superseded)
-  const timed = base.filter(r => !r.untimed && r.state !== 'rescheduled' && !r.superseded)   // 不定时档/已改期/被取代档不进台次
-  const byPlatform = {}
-  for (const r of timed) {
-    const k = /快手/.test(r.platform) ? '快手' : (/公众号/.test(r.platform) ? '公众号' : '头条')
-    byPlatform[k] = (byPlatform[k] || 0) + 1
-  }
+  // 小红书 HOLD 停排档（INC-2026-12-19-01）：与门（slot-publish-gate.py）同口径，不进台次、单列
+  const heldRows = base.filter(r => !r.untimed && r.held)
+  const timed = base.filter(r => !r.untimed && r.state !== 'rescheduled' && !r.superseded && !r.held)   // 不定时档/已改期/被取代/HOLD停排档不进台次
+  const byPlatform = groupPlatformCounts(timed)
   const untimedN = base.filter(r => r.untimed).length   // 只数真不定时档；被取代/已改期不是不定时
   const suspectN = cnt(timed, 'suspect')     // 存疑档（T-075b）：仍算台次，单列一栏
   const passedNoBoxN = cnt(timed, 'passed_no_box')   // 已过档·箱未建（T-075f）：不可救，单列一栏
@@ -1016,6 +1054,7 @@ function buildReleaseList(date) {
     cancelled: cnt(timed, 'voided'),
     rescheduled: rescheduledRows.length,          // 不进台次，只报「另有已改期 N 档」
     superseded: supersededRows.length,            // 被补发单取代的旧单：不进台次，单列（与门「被取代」同口径）
+    held: heldRows.length,                        // 小红书 HOLD 停排档：不进台次，单列（与门同口径）
     // extras 页面上的文案是「含补发单 N」：只数**真有 catchup_of 的补发单**。
     // flex 这类「排期里没写、按放行单补出」的档不是补发单，混进去页面就成了假话（今天正是这样：
     // 12:10 flex 被算成「含补发单 1」）。排期外档单独给 off_schedule，页面不显示它也不吞掉它。
@@ -1028,7 +1067,8 @@ function buildReleaseList(date) {
       + (passedNoBoxN ? `｜过档·箱未建 ${passedNoBoxN} 档（不可救，记事故）` : '')
       + (suspectN ? `｜其中存疑 ${suspectN} 档（改期目标不可信，仍算台次）` : '')
       + (rescheduledRows.length ? `｜另有已改期 ${rescheduledRows.length} 档（不计台次，改到哪天见明细）` : '')
-      + (supersededRows.length ? `｜另有被补发取代 ${supersededRows.length} 档（不计台次，见明细）` : ''),
+      + (supersededRows.length ? `｜另有被补发取代 ${supersededRows.length} 档（不计台次，见明细）` : '')
+      + (heldRows.length ? `｜小红书 HOLD 停排 ${heldRows.length} 档（不计台次，见 运营指挥部/state/xhs-HOLD）` : ''),
   }
   // 硬断言（COO 2026-12-14 12:4x 缺陷 2）：**各状态相加必须等于台次**，接口自己算，不等就不回 200。
   // 已改期不在台次里（行已撤出），所以求和字段不含 rescheduled——它单独报数并给 rescheduled_rows。
@@ -1054,6 +1094,7 @@ function buildReleaseList(date) {
     const same = gt.ok && (gt.total === summary.total || (susN > 0 && gt.total === summary.total - susN))
     const split = susN > 0 && gt.ok && gt.total === summary.total - susN
     summary.gate_total = gt.total
+    const heldNote = summary.held ? `（另小红书 HOLD 停排 ${summary.held} 档，不计台次）` : ''
     summary.reconcile = {
       ok: same,
       total: summary.total,
@@ -1062,7 +1103,7 @@ function buildReleaseList(date) {
       msg: same
         ? (split
           ? `台次 ${summary.total} ＝ 门判 ${gt.total} ＋ 存疑 ${susN}（门按单内 date 把存疑那档当已改期撤出，页面按可信窗判存疑仍算台次；差额＝存疑档数）`
-          : `台次 ${summary.total} ＝ 门判 ${gt.total}`)
+          : `台次 ${summary.total} ＝ 门判 ${gt.total}`) + heldNote
         : `台次 ${summary.total} ≠ 门判 ${gt.total == null ? '读不到' : gt.total}` + (gt.err ? `（${gt.err}）` : ''),
     }
     if (!same) {
@@ -1203,7 +1244,7 @@ function gateTotal(date) {
 // 只放三类：①未发且发布方式是手动／助手代点（要他动手）②缺稿（灰、不可点、写明缺哪一样）
 // ③已发不进第一屏（有明细页）。数据**只来自门控产物**（release 行＝放行单＋排期＋build_state
 // ＋published），每行带 sources；一个字段都不许手填、不许模型生成。
-const PLAT_SYM = { '头条': '头', '快手': '快', '公众号': '公', '小红书': '红' }
+const PLAT_SYM = { '头条': '头', '快手': '快', '公众号': '公', '小红书': '红', '抖音': '抖' }
 const ACTION_SYM = { manual: '▶', missing: '■' }   // 状态符必须是行首那个字符
 
 function buildTodayActions(date) {
@@ -1220,7 +1261,7 @@ function buildTodayActions(date) {
   // ③真缺稿（没有单／单没签／箱没建成）。**作废、已改期一律不上屏**，只进计数；
   // 「缺稿」两个字只留给真的没有可发的东西的档——今天 06:10 是作废、06:35 是过档未发，都不是缺稿。
   const counts = { total: 0, actions: 0, auto: 0, prepared: 0, published: 0, missing: 0, manual: 0,
-    overdue: 0, voided: 0, rescheduled: 0, failed: 0, suspect: 0 }
+    overdue: 0, voided: 0, rescheduled: 0, failed: 0, suspect: 0, held: 0 }
   const MISSING_STATES = ['missing', 'drafting', 'stuck', 'box_revoked']
   const MISSING_WHAT = {
     missing: '缺放行单（排期有这一档，放行单目录里没有对应单）',
@@ -1242,6 +1283,8 @@ function buildTodayActions(date) {
   }
   for (const r of (rel.rows || [])) {
     if (r.untimed) continue
+    // 小红书 HOLD 停排：不计台次、不进第一屏（不是老板今天要动手的事）
+    if (r.state === 'held') { counts.held++; continue }
     counts.total++
     if (r.state === 'published') { counts.published++; continue }
     // 作废／已改期：灰、不进第一屏、只进计数（T-067①③）
@@ -1300,7 +1343,7 @@ function buildTodayActions(date) {
     const statusText = kind === 'manual' ? '需老板动手'
       : (kind === 'overdue' ? '过档未发（不可点）' : (kind === 'missing' ? '缺稿（不可点）' : '事故（不可点）'))
     const shortAccount = (() => {
-      const a = String(r.account || '').replace(/^头条·|^快手·|^公众号·/, '').trim()
+      const a = String(r.account || '').replace(/^(头条|快手|公众号|抖音|小红书)·/, '').trim()
       return (a && a !== r.platform) ? a.slice(0, 16) : ''
     })()
     rows.push({
@@ -1360,30 +1403,36 @@ const maskName = n => {
 function commentStats(it, date, isOurs, isAlt) {
   const th = Array.isArray(it && it.thread) ? it.thread : []
   const norm = th.map(t => {
-    const replied = !!t.replied
+    const replyCount = typeof t.reply_count === 'number' ? t.reply_count : null
+    const repliedUnknown = t.replied_unknown === true || (t.replied === null && (replyCount === null || replyCount > 0))
+    const replied = repliedUnknown ? null : !!t.replied
     const replyBy = String(t.reply_by || '')
     const replyIsAlt = isAlt(replyBy)
     const replyIsOurs = isOurs(replyBy)
     return {
       author: String(t.author || ''), author_masked: maskName(t.author),
       at: t.at || null, text: String(t.text || '').slice(0, 300),
-      replied, reply_at: t.reply_at || null, reply_by: replyBy || null,
+      replied, replied_unknown: repliedUnknown, reply_count: replyCount,
+      reply_at: t.reply_at || null, reply_by: replyBy || null,
       reply_is_ours: replyIsOurs, reply_is_alt: replyIsAlt,
       // 只认「我方主号回过」为已回：小号回话不算（COO 要求：我方小号不计入回复率）
-      replied_by_us: replied && replyIsOurs && !replyIsAlt,
+      replied_by_us: replied === true && replyIsOurs && !replyIsAlt,
       followup: !!t.followup,
     }
   })
   const eligible = norm.length
   const repliedUs = norm.filter(t => t.replied_by_us).length
+  const replyUnknown = norm.filter(t => t.replied_unknown).length
   const newOnes = norm.filter(t => String(t.at || '').slice(0, 10) === String(date))
   return {
     comments_total: typeof it?.comments_total === 'number' ? it.comments_total : (eligible || null),
     // 抓取件显式给了 comments_new 就用它：快手评论原文无法定位到作品，条数仍来自平台 commentCount
     comments_new: (it && typeof it.comments_new === 'number') ? it.comments_new : newOnes.length,
     thread: norm,
-    replied: repliedUs,
-    reply_rate: eligible ? Number((repliedUs / eligible).toFixed(3)) : null,
+    // 接口只给 reply_count、不给回复人：有回复但身份读不到时，不许当「未回」，也不许算成 0% 回复率
+    replied: replyUnknown ? null : repliedUs,
+    reply_rate: replyUnknown ? null : (eligible ? Number((repliedUs / eligible).toFixed(3)) : null),
+    reply_unknown: replyUnknown,
     followup: norm.filter(t => t.followup).length,
     _eligible: eligible,
     _repliedUs: repliedUs,
@@ -1399,6 +1448,7 @@ function zeroReplyDays(hist, gid, date, isOurs, isAlt) {
     if (!it) break
     const st = commentStats(it, h.date, isOurs, isAlt)
     if (st._eligible === 0) break                 // 那天没评论：不算「零回复」
+    if (st.reply_unknown > 0) return { days: null, why: '历史评论有回复但回复人身份读不到，连续零回复不可判定' }
     seen = true
     if (st._repliedUs === 0) n += 1
     else break
@@ -1409,6 +1459,7 @@ function zeroReplyDays(hist, gid, date, isOurs, isAlt) {
 function buildComments(date) {
   const orders = readOrders(date)
   const cf = readComments(date)
+  const ks = readKsStats(date)
   const alt = readAltAccounts()
   const hist = readCommentsHistory(date)
   const altList = alt.list.map(x => String(x).toLowerCase())
@@ -1443,25 +1494,73 @@ function buildComments(date) {
       work: { title: w.title, gid: w.gid, slot: w.slot, published_at: w.published_at, order: w.order },
       sources,
     }
+    const ksRaw = (!it && /快手/.test(w.platform) && ks.ok) ? (ks.items || {})[w.gid] : null
+    if (!it && ksRaw) {
+      const nRaw = ksRaw.comments
+      const count = (typeof nRaw === 'number' && isFinite(nRaw)) ? nRaw : null
+      const ksReadAt = ksRaw.read_at || ks.at || null
+      const sameDay = !w.published_at || String(w.published_at).slice(0, 10) === String(date)
+      const withKsSource = sources.some(x => x.path === ks.source.path)
+        ? sources
+        : [...sources, { path: ks.source.path, read_at: ks.source.read_at, mtime: ks.source.mtime, upstream: true }]
+      return {
+        ...base,
+        sources: withKsSource,
+        status: count === null ? 'unreadable' : 'ok',
+        sym: count === null ? '?' : '·',
+        basis_type: count === null ? 'none' : 'count_only',
+        basis: count === null ? '' : `快手指标（ks-stats-${date}.json）只读到评论数 ${count} 条；评论原文与回复情况未抓取`,
+        count_only: count !== null,
+        comments_total: count,
+        comments_new: count === null ? null : (sameDay ? count : null),
+        thread: [],
+        replied: null, reply_rate: null, followup: null, reply_unknown: null,
+        zero_reply_days: null,
+        zero_reply_note: '快手未抓到评论原文/回复情况，连续零回复不可判定',
+        why: count === null ? '快手指标里读不到这个作品的评论数' : '',
+        read_at: ksReadAt,
+        scrape_source: ks.source.path,
+      }
+    }
     if (!it) {
+      const cfAt = cf.ok ? (cf.data.at || cf.source.mtime || null) : null
+      const ksAt = (/快手/.test(w.platform) && ks.ok) ? (ks.at || null) : null
+      const scrapeAt = [cfAt, ksAt].filter(Boolean).sort().slice(-1)[0] || null
+      const pubAt = w.published_at ? String(w.published_at) : ''
+      if (cf.ok && pubAt && scrapeAt && pubAt > scrapeAt) {
+        return {
+          ...base, status: 'pending', sym: '…',
+          basis_type: 'none', basis: '', count_only: false,
+          comments_total: null, comments_new: null, thread: [],
+          replied: null, reply_rate: null, reply_unknown: null, followup: null,
+          zero_reply_days: null, zero_reply_note: '',
+          why: `该作品发布于 ${pubAt}，晚于最近一次评论抓取（${scrapeAt}），待下一轮抓取后更新`,
+        }
+      }
+      const missWhy = !cf.ok
+        ? `还没有评论抓取件（${cf.error}）；C 段 20:30 后抓一次落盘到 运营指挥部/state/comments-${date}.json`
+        : (/抖音|小红书/.test(w.platform)
+          ? `${w.platform}评论抓取尚未接入，暂无该作品的评论抓取件——不按 0 计`
+          : (/快手/.test(w.platform)
+            ? `快手评论抓取件与快手指标里都没有这个作品（${cf.source.path} / 运营指挥部/state/ks-stats-${date}.json）——不按 0 计`
+            : `${cf.source.path} 里没有这个 gid 的条目（抓取时漏了这一条，或该作品没有评论入口）——不按 0 计`))
       return {
         ...base, status: 'unreadable', sym: '?',
-        // basis_type：read 直读／inferred 推断／count_only 只读到条数／none 整条没读到。
-        // 页面按它给标记，推断的 0 不许和直读的 0 长得一样（COO 2026-12-12 21:5x ①）
         basis_type: 'none', basis: '', count_only: false,
         comments_total: null, comments_new: null, thread: [],
-        replied: null, reply_rate: null, followup: null, zero_reply_days: null, zero_reply_note: '',
-        why: cf.ok
-          ? `${cf.source.path} 里没有这个 gid 的条目（抓取时漏了这一条，或该作品没有评论入口）——不按 0 计`
-          : `还没有评论抓取件（${cf.error}）；C 段 20:30 后抓一次落盘到 运营指挥部/state/comments-${date}.json`,
+        replied: null, reply_rate: null, reply_unknown: null, followup: null,
+        zero_reply_days: null, zero_reply_note: '',
+        why: missWhy,
       }
     }
     const st = commentStats(it, date, isOurs, isAlt)
     const zr = zeroReplyDays(hist, w.gid, date, isOurs, isAlt)
     const unreadable = String(it.status || 'ok') !== 'ok'
-    // 状态符（行首第一个字符，由后端给、前端只显示）：? 读不到｜▶ 还有评论要回（或对方再接话）｜✓ 都回完了
+    const hasUnknownReplies = st.reply_unknown > 0
+    const needsReply = (st.thread || []).some(t => !t.replied_by_us && !t.replied_unknown)
+    // 状态符（行首第一个字符，由后端给、前端只显示）：? 读不到｜▶ 还有评论要回（或对方再接话）｜… 回复身份读不到｜✓ 都回完了
     const sym = unreadable ? '?'
-      : ((st.thread || []).some(t => !t.replied_by_us) || (st.followup || 0) > 0 ? '▶' : '✓')
+      : (needsReply || (st.followup || 0) > 0 ? '▶' : (hasUnknownReplies ? '…' : '✓'))
     return {
       ...base,
       status: unreadable ? 'unreadable' : 'ok',
@@ -1473,19 +1572,24 @@ function buildComments(date) {
       // 读不到的行不许落 0（COO 2026-12-12 21:2x ①③）：条数与明细都没读全时，新增评论与零回复天数一律 null
       comments_new: unreadable ? null : st.comments_new,
       thread: st.thread,
-      replied: st.replied,
-      reply_rate: st.reply_rate,
-      followup: st.followup,
-      zero_reply_days: unreadable ? null : zr.days,
-      zero_reply_note: unreadable ? '' : zr.why,
+      replied: unreadable ? null : st.replied,
+      reply_rate: unreadable ? null : st.reply_rate,
+      reply_unknown: unreadable ? null : st.reply_unknown,
+      followup: unreadable ? null : st.followup,
+      zero_reply_days: unreadable ? null : (hasUnknownReplies ? null : zr.days),
+      zero_reply_note: unreadable ? '' : (hasUnknownReplies ? '有评论的回复人身份读不到，连续零回复不可判定' : zr.why),
       why: unreadable ? String(it.why || '抓取件标了非 ok，但没写卡在哪') : '',
       read_at: it.read_at || (cf.ok ? cf.source.read_at : null),
       scrape_source: it.source || (cf.ok ? cf.source.path : null),
     }
   })
   const okRows = rows.filter(r => r.status === 'ok')
+  const pendingRows = rows.filter(r => r.status === 'pending')
   const eligible = okRows.reduce((a, r) => a + (r.thread || []).length, 0)
-  const repliedUs = okRows.reduce((a, r) => a + (r.replied || 0), 0)
+  const repliedUs = okRows.reduce((a, r) => a + (typeof r.replied === 'number' ? r.replied : 0), 0)
+  const replyUnknown = okRows.reduce((a, r) => a + (typeof r.reply_unknown === 'number' ? r.reply_unknown : 0)
+    + (r.count_only && (r.comments_total || 0) > 0 ? 1 : 0), 0)
+  const replyUnavailable = !cf.ok || replyUnknown > 0
   return {
     date,
     ok: cf.ok && rows.some(r => r.status === 'ok'),
@@ -1500,10 +1604,12 @@ function buildComments(date) {
       with_comments: okRows.filter(r => (r.comments_total || 0) > 0).length,
       comments_new: cf.ok ? rows.reduce((a, r) => a + (typeof r.comments_new === 'number' ? r.comments_new : 0), 0) : null,
       threads: cf.ok ? eligible : null,
-      replied: cf.ok ? repliedUs : null,
-      reply_rate: cf.ok && eligible ? Number((repliedUs / eligible).toFixed(3)) : null,
+      replied: replyUnavailable ? null : repliedUs,
+      reply_rate: replyUnavailable ? null : (eligible ? Number((repliedUs / eligible).toFixed(3)) : null),
+      reply_unknown: cf.ok ? replyUnknown : null,
       followup: cf.ok ? rows.reduce((a, r) => a + (typeof r.followup === 'number' ? r.followup : 0), 0) : null,
-      unreadable: rows.filter(r => r.status !== 'ok').length,
+      unreadable: rows.filter(r => r.status === 'unreadable').length,
+      pending: pendingRows.length,
     },
     // 未配置 ≠ 拿不准（COO 2026-12-12 18:42 ②）：现在没有小号，就按「未配置＝视为无小号」算，
     // 回复率照常按主号统计。字段留着（list 空就空），但**不许写成 null，也不许留「偏高」这种话缝**——
@@ -1528,6 +1634,36 @@ function buildComments(date) {
       '连续零回复天数按历史抓取件往回数；没有历史件时写「不可判定」，不写 0',
     ],
     sources: cf.ok ? [cf.source] : [cf.source],
+  }
+}
+
+// ── 互动待发箱 v1（T-140，COO 2026-12-21）只读：盘上 comment-outbox/<date>.jsonl ──
+// 页面不发 POST、不放发送按钮、不直连平台；人工到平台手发后用脚本 --mark-sent 回填（append-only）。
+function buildCommentOutbox(date) {
+  const r = readCommentOutbox(date)
+  const rows = (r.rows || []).map(x => ({
+    id: String(x.id || ''),
+    platform: String(x.platform || '头条'), account: String(x.account || ''),
+    gid: String(x.gid || ''), title: String(x.title || ''),
+    target: x.target || {}, class: String(x.class || 'unknown'),
+    candidate_reply: x.candidate_reply || null,
+    status: String(x.status || 'manual_review'),
+    reason: String(x.reason || ''), created_at: x.created_at || null,
+    amend_log: Array.isArray(x.amend_log) ? x.amend_log : [],
+    evidence: x.evidence || {},
+  }))
+  const counts = { total: rows.length, queued: 0, manual_review: 0, sent: 0, voided: 0 }
+  for (const x of rows) if (counts[x.status] !== undefined) counts[x.status]++
+  return {
+    date, ok: !!r.ok, error: r.error || '', bad_lines: r.bad_lines || 0,
+    source: r.source || null, rows, counts,
+    foot: '只读：数据只来自盘上 运营指挥部/state/comment-outbox/'
+      + '<date>.jsonl；v1 不做任何评论/点赞/私信/关注/@ 自动外发，页面无发送按钮、不直连平台。'
+      + '人工到平台手发后用脚本 --mark-sent 回填。',
+    notes: [
+      '候选回复来自话术库 8d9f2af60211164e 对应场景；第19条（反问个人信息）与28–30（转人工）不进候选',
+      'manual_review = 需人工判断/手发；unknown = 字段缺失读不到（不落 0、不猜）',
+    ],
   }
 }
 
@@ -1591,6 +1727,20 @@ const server = http.createServer(async (req, res) => {
       })
     }
     if (u.pathname === '/api/dashboard') return json(res, 200, buildDashboard(date))
+    if (u.pathname === '/api/history-insights') {
+      const d = u.searchParams.get('date') || todayBJ()
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+        return json(res, 400, { ok: false, error: 'date 格式须 YYYY-MM-DD' })
+      }
+      return json(res, 200, readHistoryInsights(d))
+    }
+    if (u.pathname === '/api/traffic-analysis') {
+      const d = u.searchParams.get('date') || todayBJ()
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+        return json(res, 400, { ok: false, error: 'date 格式须 YYYY-MM-DD' })
+      }
+      return json(res, 200, readTrafficAnalysis(d))
+    }
     if (u.pathname === '/api/orders') return json(res, 200, buildOrders(date))
     if (u.pathname === '/api/release') {
       const rel = buildReleaseList(date)
@@ -1601,6 +1751,11 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, rel)
     }
     if (u.pathname === '/api/comments') return json(res, 200, buildComments(date))
+    if (u.pathname === '/api/comment-outbox') {
+      const d = u.searchParams.get('date') || todayBJ()
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return json(res, 400, { ok: false, error: 'date 格式须 YYYY-MM-DD' })
+      return json(res, 200, buildCommentOutbox(d))
+    }
     if (u.pathname === '/api/today-actions') return json(res, 200, buildTodayActions(date))
     if (u.pathname === '/api/machine') {
       // 状态机页要能回答「凭什么判成这个状态」：把当日逐档推导结果＋证据链一并吐出，
@@ -1690,6 +1845,38 @@ const server = http.createServer(async (req, res) => {
     res.end(buf)
   })
 })
+
+// --selftest：平台分组自检（不启监听）。正例含头条/快手/公众号/小红书/抖音与别名字段；
+// 负例：小红书、抖音不得并进头条；未知平台必须保留原名。
+if (process.argv.includes('--selftest')) {
+  const fails = []
+  const cases = [
+    ['头条', '头条'], ['快手', '快手'], ['公众号', '公众号'], ['小红书', '小红书'], ['抖音', '抖音'],
+    ['xhs', '小红书'], ['dy', '抖音'], ['', '其他'],
+  ]
+  for (const [raw, want] of cases) {
+    const got = platformGroup(raw)
+    if (got !== want) fails.push(`platformGroup(${JSON.stringify(raw)}) 应为 ${want}，实得 ${got}`)
+  }
+  if (platformGroup('B站') !== 'B站') fails.push('未知平台没有保留原名：' + platformGroup('B站'))
+  const c = groupPlatformCounts([
+    { platform: '头条' }, { platform: '快手' }, { platform: '公众号' },
+    { platform: '小红书' }, { platform: '小红书' }, { platform: '抖音' }, { platform: 'B站' },
+  ])
+  const want = { '头条': 1, '快手': 1, '公众号': 1, '小红书': 2, '抖音': 1, 'B站': 1 }
+  if (JSON.stringify(c) !== JSON.stringify(want)) fails.push('分组合计不对：' + JSON.stringify(c))
+  if (c['头条'] === 3) fails.push('负例：小红书/抖音被并进头条')
+  if ((c['小红书'] || 0) !== 2 || (c['抖音'] || 0) !== 1) fails.push('小红书/抖音没单独成组：' + JSON.stringify(c))
+  // 今日动作行头符号（PLAT_SYM）：抖音必须有符号，不能落到 '?'（COO 2026-12-18 05:1x）
+  for (const p of ['头条', '快手', '公众号', '小红书', '抖音']) {
+    const sym = PLAT_SYM[p] || '?'
+    if (sym === '?') fails.push(`PLAT_SYM 缺「${p}」，会显示 ?`)
+  }
+  if (PLAT_SYM['抖音'] !== '抖') fails.push('PLAT_SYM 抖音符号应为「抖」，实得 ' + PLAT_SYM['抖音'])
+  if (fails.length) { console.error('SELFTEST FAIL: ' + fails.join('；')); process.exit(1) }
+  console.log('SELFTEST PASS：by_platform 含小红书 2·抖音 1，未知平台保留原名，不再兜底头条；PLAT_SYM 含抖音「抖」')
+  process.exit(0)
+}
 
 server.listen(PORT, HOST, () => {
   console.log(`[self-media-platform] http://${HOST}:${PORT}  root=${ROOT}`)

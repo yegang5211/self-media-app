@@ -11,6 +11,8 @@
           我方已回 {{ d.summary.replied === null ? '读不到' : d.summary.replied }}／{{ d.summary.threads === null ? '读不到' : d.summary.threads }}（回复率
           {{ d.summary.reply_rate === null ? '读不到' : (d.summary.reply_rate * 100).toFixed(0) + '%' }}）｜
           对方再接话 {{ d.summary.followup === null ? '读不到' : d.summary.followup }}｜读不到 {{ d.summary.unreadable }} 档
+          <template v-if="d.summary.pending">｜待抓取 {{ d.summary.pending }} 档</template>
+          <template v-if="d.summary.reply_unknown">｜回复身份未知 {{ d.summary.reply_unknown }} 条</template>
         </span>
         <span class="cm-now">抓取件 {{ d?.at || '无' }}</span>
       </div>
@@ -24,7 +26,7 @@
       <el-table :data="d?.rows || []" size="small" class="cm-tb" empty-text="没有数据">
         <el-table-column label=" " width="42" align="center">
           <template #default="{ row }">
-            <span class="sym" :class="{ warn: row.sym === '▶', bad: row.sym === '?' }">{{ row.sym }}</span>
+            <span class="sym" :class="{ warn: row.sym === '▶' || row.sym === '…', bad: row.sym === '?' }">{{ row.sym }}</span>
           </template>
         </el-table-column>
         <el-table-column label="平台·账号" width="150">
@@ -41,7 +43,8 @@
         </el-table-column>
         <el-table-column label="新增评论" width="88" align="center">
           <template #default="{ row }">
-            <span v-if="row.comments_new === null" class="pending">读不到</span>
+            <span v-if="row.status === 'pending'" class="pending">待抓取</span>
+            <span v-else-if="row.comments_new === null" class="pending">读不到</span>
             <b v-else>{{ row.comments_new }}</b>
             <div class="muted" v-if="row.comments_total !== null">
               总 {{ row.comments_total }}<el-tooltip v-if="row.basis_type && row.basis_type !== 'read'"
@@ -56,7 +59,11 @@
         </el-table-column>
         <el-table-column label="评论原文（作者已脱敏）" min-width="320">
           <template #default="{ row }">
-            <div v-if="row.status !== 'ok'" class="pending">读不到：{{ row.why }}</div>
+            <div v-if="row.status === 'pending'" class="pending">待抓取：{{ row.why }}</div>
+            <div v-else-if="row.status !== 'ok'" class="pending">读不到：{{ row.why }}</div>
+            <div v-else-if="row.count_only" class="inferred">
+              仅读到评论数 {{ row.comments_total ?? '读不到' }} 条；评论原文和回复情况未接入，不按 0 计
+            </div>
             <div v-else-if="!row.thread.length && row.basis_type === 'inferred'" class="inferred">
               推断 0 条（<b>没有直读</b>）：{{ row.basis || row.why }}
             </div>
@@ -66,6 +73,7 @@
               <span class="at">{{ c.at }}</span>
               <span class="txt">{{ c.text }}</span>
               <el-tag v-if="c.replied_by_us" size="small" type="success" effect="plain">我方已回</el-tag>
+              <el-tag v-else-if="c.replied_unknown" size="small" type="info" effect="plain">有回复·身份未知</el-tag>
               <el-tag v-else-if="c.replied && c.reply_is_alt" size="small" type="info" effect="plain">仅小号回（不计回复率）</el-tag>
               <el-tag v-else size="small" type="warning" effect="plain">未回</el-tag>
               <el-tag v-if="c.followup" size="small" type="danger" effect="plain">对方再接话</el-tag>
@@ -75,7 +83,8 @@
         </el-table-column>
         <el-table-column label="已回／回复率" width="110" align="center">
           <template #default="{ row }">
-            <span v-if="row.reply_rate === null" class="pending">读不到</span>
+            <span v-if="row.status === 'pending'" class="pending">待抓取</span>
+            <span v-else-if="row.reply_rate === null" class="pending">读不到</span>
             <template v-else>
               <b>{{ row.replied }}</b><span class="muted">/{{ row.thread.length }}</span>
               <div class="muted">{{ (row.reply_rate * 100).toFixed(0) }}%</div>
@@ -109,6 +118,72 @@
       </div>
     </el-card>
 
+    <el-card shadow="never" class="cm">
+      <div class="cm-hd">
+        <span class="cm-title">互动待发箱（只读） · {{ date }}</span>
+        <span class="cm-sum" v-if="ob">
+          共 {{ ob.counts.total }} 条｜待发 {{ ob.counts.queued }}｜转人工 {{ ob.counts.manual_review }}｜已发 {{ ob.counts.sent }}｜作废 {{ ob.counts.voided }}
+        </span>
+        <span class="cm-now">只读盘上文件 · 无发送按钮 · 不直连平台</span>
+      </div>
+      <el-alert v-if="obErr || (ob && !ob.ok)" type="warning" :closable="false" show-icon class="cm-warn"
+        :title="`待发箱读不到：${obErr || (ob && ob.error) || '未知原因'}`" />
+      <el-alert v-else-if="ob && ob.bad_lines" type="warning" :closable="false" show-icon class="cm-warn"
+        :title="`待发箱有 ${ob.bad_lines} 行坏 JSON 读不出（其余行照常展示）`" />
+      <div v-if="ob && ob.ok && !ob.rows.length" class="muted">
+        今日待发箱 0 条（已跑过头条评论抓取；确无命中入箱的评论）——这不是读不到。
+      </div>
+      <el-table :data="ob?.rows || []" size="small" class="cm-tb" empty-text="没有待发箱条目">
+        <el-table-column label="平台·账号" width="150">
+          <template #default="{ row }"><b>{{ row.platform }}</b>·{{ row.account }}</template>
+        </el-table-column>
+        <el-table-column label="标题" min-width="190">
+          <template #default="{ row }">
+            <div class="ttl">{{ row.title }}</div>
+            <div class="muted">{{ row.gid }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="评论原文" min-width="240">
+          <template #default="{ row }">
+            <div class="muted">{{ row.target.author || '（无署名）' }} · {{ row.target.comment_at }}</div>
+            <div>{{ row.target.text }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="分类" width="118">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.class === 'normal' ? 'success' : (row.class === 'manual_review' ? 'warning' : 'info')">
+              {{ row.class }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="候选回复" min-width="230">
+          <template #default="{ row }">
+            <template v-if="row.candidate_reply">
+              <div>{{ row.candidate_reply.text }}</div>
+              <div class="muted">话术 #{{ row.candidate_reply.script_id }} · {{ String(row.candidate_reply.sha256 || '').slice(0, 8) }}</div>
+            </template>
+            <span v-else class="pending">无候选（转人工）</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'queued' ? 'primary' : (row.status === 'manual_review' ? 'warning' : (row.status === 'sent' ? 'success' : 'info'))">
+              {{ statusLabel(row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="原因" min-width="170">
+          <template #default="{ row }"><span class="muted">{{ row.reason || '—' }}</span></template>
+        </el-table-column>
+        <el-table-column label="时间" width="156">
+          <template #default="{ row }"><span class="muted">{{ row.created_at }}</span></template>
+        </el-table-column>
+      </el-table>
+      <div class="cm-foot">
+        {{ ob?.foot || '只读待发箱：页面无发送按钮、不直连平台；人工到平台手发后用脚本 --mark-sent 回填。' }}
+      </div>
+    </el-card>
+
     <el-drawer v-model="drawer" :title="drawerTitle" size="42%">
       <pre class="json">{{ JSON.stringify(drawerPayload, null, 2) }}</pre>
     </el-drawer>
@@ -123,6 +198,8 @@ const props = defineProps<{ date: string }>()
 const loading = ref(false)
 const err = ref('')
 const d = ref<any>(null)
+const ob = ref<any>(null)
+const obErr = ref('')
 const drawer = ref(false)
 const drawerTitle = ref('')
 const drawerPayload = ref<any>(null)
@@ -134,6 +211,14 @@ function basisWord(row: any) {
   if (row.basis_type === 'inferred') return '推断'
   if (row.basis_type === 'count_only') return '仅条数'
   return ''
+}
+
+function statusLabel(s: any) {
+  if (s === 'queued') return '待发'
+  if (s === 'manual_review') return '转人工'
+  if (s === 'sent') return '已发'
+  if (s === 'voided') return '作废'
+  return s || '读不到'
 }
 
 function showSrc(row: any) {
@@ -152,10 +237,13 @@ function showSrc(row: any) {
 }
 
 async function load() {
-  loading.value = true; err.value = ''
+  loading.value = true; err.value = ''; obErr.value = ''
   try {
     d.value = await api<any>(`/api/comments?date=${props.date}`)
-  } catch (e: any) { err.value = String(e.message || e) } finally { loading.value = false }
+  } catch (e: any) { err.value = String(e.message || e) }
+  try {
+    ob.value = await api<any>(`/api/comment-outbox?date=${props.date}`)
+  } catch (e: any) { obErr.value = String(e.message || e) } finally { loading.value = false }
 }
 onMounted(load)
 watch(() => props.date, load)
